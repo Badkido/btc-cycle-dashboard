@@ -127,11 +127,20 @@ def fetch_coinmetrics_price_series():
     return clean
 
 
-def _thin_history(history, recent_days=730, step=7):
-    if len(history) <= recent_days:
-        return history
-    older, recent = history[:-recent_days], history[-recent_days:]
-    return older[::step] + recent
+def _uniform_indices(n, step=7):
+    """Every `step`-th index counted back from the newest, so spacing is
+    uniform across the whole range and the latest point is always kept.
+
+    The charts use a category x-axis (one point = one slot of width), so the
+    spacing must be uniform. The old scheme kept the last 730 days daily and
+    older history weekly, which stretched the last two years ~7x
+    horizontally and made recent moves look far gentler than they were.
+    """
+    return list(range(n - 1, -1, -step))[::-1]
+
+
+def _thin_history(history, step=7):
+    return [history[i] for i in _uniform_indices(len(history), step)]
 
 
 def compute_mvrv_from_coinmetrics(cm_series):
@@ -312,12 +321,10 @@ def compute_lth_sth_mvrv_history(lth_pairs, sth_pairs):
     start = next(i for i, r in enumerate(ratio_series) if r is not None)
     dates = dates[start:]
     series = {"lth_mvrv": lth_series[start:], "sth_mvrv": sth_series[start:], "ratio": ratio_series[start:]}
-    if len(dates) <= 730:
-        return {"dates": dates, **series}
-    cut = len(dates) - 730
-    out = {"dates": dates[:cut][::7] + dates[cut:]}
+    idx = _uniform_indices(len(dates))
+    out = {"dates": [dates[i] for i in idx]}
     for k, v in series.items():
-        out[k] = v[:cut][::7] + v[cut:]
+        out[k] = [v[i] for i in idx]
     return out
 
 

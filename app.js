@@ -331,8 +331,9 @@ function renderLthSthMvrv(data) {
       .join("");
   }
 
-  // Ratio ~1 = fully converged. Past bear-market lows: 0.81 (2015), 0.88
-  // (2019), 0.88 (2023); distribution peaks reached 3–3.7.
+  // Ratio ~1 = fully converged. Bear-market lows are consistent: 0.77
+  // (2015), 0.88 (2019), 0.87 (2023). Peaks shrink every cycle: 19.8 (2013),
+  // 17.4 (2017), 8.75 (2021), 3.74 (2025), so the low end is the reliable one.
   let state = "neutral";
   if (ratioLast != null) {
     if (ratioLast < 1.2) state = "green";
