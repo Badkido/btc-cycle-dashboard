@@ -178,7 +178,7 @@ function drawMultiLineChart(canvasId, labels, series, formatValue = null) {
         data: s.data,
         borderColor: s.color,
         backgroundColor: s.color,
-        borderWidth: 1.5,
+        borderWidth: s.width || 1.5,
         borderDash: s.dashed ? [4, 3] : undefined,
         pointRadius: 0,
         pointHoverRadius: 3,
@@ -212,7 +212,10 @@ function drawMultiLineChart(canvasId, labels, series, formatValue = null) {
           bodyFont: { size: 11 },
           filter: (item) => item.parsed.y != null,
           callbacks: {
-            label: (ctx) => `${ctx.dataset.label}: ${formatValue ? formatValue(ctx.parsed.y) : ctx.parsed.y}`,
+            label: (ctx) => {
+              const fmt = series[ctx.datasetIndex].format || formatValue;
+              return `${ctx.dataset.label}: ${fmt ? fmt(ctx.parsed.y) : ctx.parsed.y}`;
+            },
           },
         },
       },
@@ -290,9 +293,19 @@ function renderCostBasisHistory(data) {
 function renderLthSthMvrv(data) {
   const f = data?.lth_sth_mvrv_history;
   const h = f?.extra;
-  setText("val-lth-mvrv", h?.lth_mvrv?.length ? `${h.lth_mvrv[h.lth_mvrv.length - 1].toFixed(2)}x` : "—");
-  setText("val-sth-mvrv", h?.sth_mvrv?.length ? `${h.sth_mvrv[h.sth_mvrv.length - 1].toFixed(2)}x` : "—");
+  const last = (arr) => (arr?.length ? arr[arr.length - 1] : null);
+  const lthLast = last(h?.lth_mvrv);
+  const sthLast = last(h?.sth_mvrv);
+  // older data.json written before the ratio series existed has no h.ratio
+  const ratioLast = last(h?.ratio) ?? (lthLast != null && sthLast ? lthLast / sthLast : null);
+  setText("val-lth-mvrv", lthLast != null ? `${lthLast.toFixed(2)}x` : "—");
+  setText("val-sth-mvrv", sthLast != null ? `${sthLast.toFixed(2)}x` : "—");
+  setText("val-lth-sth-ratio", ratioLast != null ? ratioLast.toFixed(2) : "—");
   setAsof("asof-lth-sth", f?.asof, f?.stale);
+  setText(
+    "src-lth-sth",
+    f?.source === "checkonchain" ? "checkonchain(每日抓取)" : f?.source ? `${f.source}(延迟约 7 天)` : ""
+  );
 
   const legendEl = document.getElementById("legend-lth-sth");
   if (!h || !h.dates || h.dates.length < 2) {
@@ -302,9 +315,14 @@ function renderLthSthMvrv(data) {
     return;
   }
 
+  const ratioSeries =
+    h.ratio || h.lth_mvrv.map((l, i) => (l != null && h.sth_mvrv[i] ? l / h.sth_mvrv[i] : null));
   const series = [
-    { label: "LTH-MVRV", data: h.lth_mvrv, color: "#f2a900" },
-    { label: "STH-MVRV", data: h.sth_mvrv, color: "#5aa9e6" },
+    // the two MVRV lines are dimmed so the ratio (the actual signal) stands
+    // out — when STH-MVRV sits near 1 the ratio tracks LTH-MVRV closely
+    { label: "LTH-MVRV", data: h.lth_mvrv, color: "rgba(242, 169, 0, 0.5)" },
+    { label: "STH-MVRV", data: h.sth_mvrv, color: "rgba(90, 169, 230, 0.5)" },
+    { label: "LTH/STH 比值", data: ratioSeries, color: "#e8e9ec", width: 2.25, format: (v) => v.toFixed(2) },
   ];
   drawMultiLineChart("spark-lth-sth", h.dates, series, (v) => `${v.toFixed(2)}x`);
   if (legendEl) {
@@ -313,13 +331,12 @@ function renderLthSthMvrv(data) {
       .join("");
   }
 
-  const lthLast = h.lth_mvrv[h.lth_mvrv.length - 1];
-  const sthLast = h.sth_mvrv[h.sth_mvrv.length - 1];
+  // Ratio ~1 = fully converged. Past bear-market lows: 0.81 (2015), 0.88
+  // (2019), 0.88 (2023); distribution peaks reached 3–3.7.
   let state = "neutral";
-  if (lthLast != null && sthLast != null) {
-    const gap = Math.abs(lthLast - sthLast);
-    if (gap < 0.15) state = "green";
-    else if (gap > 1) state = "orange";
+  if (ratioLast != null) {
+    if (ratioLast < 1.2) state = "green";
+    else if (ratioLast > 2.5) state = "orange";
   }
   setDot("dot-lth-sth", state);
 }

@@ -7,7 +7,7 @@
 ## 文件结构
 
 - `index.html` / `styles.css` / `app.js` — 前端页面。`app.js` 读取同目录的 `data.json`，并客户端实时请求恐惧贪婪指数、Binance 资金费率/OI、Deribit DVOL（这几个失败时会退回 `data.json` 里 `realtime_fallback` 的上次快照，并标记"陈旧"）。
-- `fetch.py` + `requirements.txt` — 构建期抓取脚本，由 GitHub Actions 每日跑一次：用 Coin Metrics 免费数据自算 MVRV Z-Score / 实现价 / 200 周均线 / 已实现波动率 / 成交量百分位，从 bitcoin-data.com 取 LTH/STH-MVRV，抓 FRED 宏观数据和 TFTC 的 ETF 净流入、Saylor 持仓，写回 `data.json` 并 commit。
+- `fetch.py` + `requirements.txt` — 构建期抓取脚本，由 GitHub Actions 每日跑一次：用 Coin Metrics 免费数据自算 MVRV Z-Score / 实现价 / 200 周均线 / 已实现波动率 / 成交量百分位，从 checkonchain 图表页读取 LTH/STH-MVRV(失败时退回 bitcoin-data.com)，抓 FRED 宏观数据和 TFTC 的 ETF 净流入、Saylor 持仓，写回 `data.json` 并 commit。
 - `.github/workflows/update.yml` — 定时任务（每天 UTC 06:17，可手动触发）。
 - `data.json` — 数据契约，见下方结构说明。当前是占位空值，需要跑一次 `fetch.py`（本地或 Action）才有真实数据。
 
@@ -37,8 +37,8 @@ cost_basis_history — 价格/实现价/200周线三条线的周线历史，供�
 realized_vol    — 已实现波动率(30d, 年化)，extra.percentile、extra.dvol_fallback、extra.history(滚动30d序列)
 volume          — 现货成交量(Coin Metrics volume_reported_spot_usd_1d，跨交易所汇总口径)，extra.percentile、extra.history
 etf_flow        — ETF 净流入(百万美元)，extra.history([date,value] 对，最多保留 90 天)、extra.cumulative
-lth_sth_mvrv_history — LTH-MVRV / STH-MVRV 收敛图数据，来自 bitcoin-data.com(免费层延迟约 7 天)：
-                     { dates, lth_mvrv, sth_mvrv } 三个等长数组(日频，~2022 至今)
+lth_sth_mvrv_history — LTH-MVRV / STH-MVRV 收敛图数据，source 为 checkonchain(当天) 或 bitcoin-data.com(兜底，延迟约 7 天)：
+                     { dates, lth_mvrv, sth_mvrv, ratio } 四个等长数组(日频，2013 年起；ratio = LTH-MVRV ÷ STH-MVRV)
 macro           — { nominal_10y, real_10y, dxy, gold(含 extra.btc_gold_ratio) }
 saylor_holdings — Saylor/Strategy(MSTR)持仓，自动抓取 bitcointreasuries.net，extra.avg_cost 是持仓平均成本
 realtime_fallback — { fng, funding_rate, open_interest, dvol } 的最近一次快照，仅用作客户端实时请求失败时的兜底
@@ -53,8 +53,9 @@ realtime_fallback — { fng, funding_rate, open_interest, dvol } 的最近一次
 - **`fapi.binance.com` 对部分云厂商 IP 返回 451（地域限制）**：GitHub Actions 的 runner IP 段偶尔会被打上这个标签，导致 `fetch.py` 里的资金费率/OI 快照抓取失败——这不影响主线数据，只影响 `realtime_fallback` 里那份兜底快照，且 `fetch.py` 对每个源都做了 try/except，失败不会污染其他字段。前端用户自己浏览器发出的实时请求走的是用户自己的 IP，通常不受影响。
 - **ETF 净流入改用 TFTC 而不是直接抓 Farside**：Farside 官网(`farside.co.uk`)本身挡在 Cloudflare 的 JS 挑战后面——实测无论加什么 User-Agent/Accept 头都拿到 `403` + "Just a moment..." 挑战页，纯 `requests`/`pandas.read_html` 抓不到，需要无头浏览器（Playwright 等）才能过，超出本项目"零依赖静态站+轻量 Action"的范围。改用 [tftc.io](https://www.tftc.io/bitcoin-etf-flows) 的公开 JSON 数据集(`https://www.tftc.io/bitcoin-etf-flows/data.json`)：CC BY 4.0 协议、无需 key、`Access-Control-Allow-Origin: *`（甚至能前端直接 fetch，只是目前仍走构建期抓取以保持架构一致），数据本身就是从 SoSoValue + Farside 披露的数字整理来的，覆盖 2024-01-11 ETF 上市至今，每天更新。`value`/`extra.history` 里的数值单位是百万美元(把 TFTC 原始的美元数值 ÷1e6 存的)。
 - **Saylor/Strategy 持仓改自动抓取，不用手填了**：最初设计是手填字段，后来发现 bitcointreasuries.net 的 Strategy 页面(`/public-companies/strategy`)没有 Cloudflare 挡着，直接 `requests` 就能拿到 200，页面渲染出的 HTML 里能稳定用正则抓到持仓数字和旁边"As of Aug 10, 2026"这样的日期文案（锚定在页面上那个显眼的"₿840,447"标记附近，不依赖具体文案措辞）。踩了一个坑：服务器返回的 `Content-Type` 没带 charset，`requests` 按 HTTP 规范默认退回 `ISO-8859-1` 解码（尽管 `r.apparent_encoding` 明明正确识别成 `utf-8`），导致页面里的"₿"被解码成乱码 `â¿`，正则死活匹配不上——加一行 `r.encoding = "utf-8"` 强制指定就好了。持仓均价(`extra.avg_cost`)来自页面里嵌的另一段数据（一个跟同一个持仓数字绑定的内联数据块），是独立的第二个正则，失败不影响持仓数字本身照常抓取。这终究是"解析别人网站渲染出来的 HTML"，不是官方 API，页面改版就可能要跟着更新正则；失败时保留上次值并标 `stale`，跟前面所有字段一个规则。
-- **LTH-MVRV / STH-MVRV 不再用 checkonchain 的 iframe 了**：最初是嵌两张 checkonchain 的完整图表页，但那是两张各自独立的图（各自还带了 SOPR、AVIV、成本价带等好几条额外的线），"两条线收口/张口"这个卡片本来的核心诉求——没法从两张分开的图里直接看出来，需要自己脑内比较。改成直接从 bitcoin-data.com 拉 `lth-mvrv`/`sth-mvrv`(跟 MVRV-Z 同一个源，日频，~2022 至今)自己画一张两线叠加图，间距就是收敛程度，一眼可读。图例下面放了 LTH-MVRV / STH-MVRV 两个 checkonchain 图表页的链接(数据更新到当天，本卡片延迟约 7 天，想看当天的值或 SOPR/AVIV/成本价这些细节点过去看)。
-- **LTH-MVRV / STH-MVRV 仍有 7 天延迟**：bitcoin-data.com 免费层("delayed": true)只给 7 天前的数据，限速 10 请求/小时，`fetch.py` 每次打 2 个请求(`lth-mvrv`、`sth-mvrv`)，一天一次的定时任务够用，不要在本地反复手动跑。没找到更快的免费 API；checkonchain 图表页内嵌的数据更新到当天，但那是解析 Plotly 二进制数组、STH 页面有 16MB，且口径与现源差约 0.5%–1%、两条线必须同源，暂不采用。
+- **LTH-MVRV / STH-MVRV 不再用 checkonchain 的 iframe 了**：最初是嵌两张 checkonchain 的完整图表页，但那是两张各自独立的图（各自还带了 SOPR、AVIV、成本价带等好几条额外的线），"两条线收口/张口"这个卡片本来的核心诉求——没法从两张分开的图里直接看出来，需要自己脑内比较。改成自己画一张两线叠加图(数据源见下一条)，间距就是收敛程度，一眼可读。图例下面放了 LTH-MVRV / STH-MVRV 两个 checkonchain 原图的链接，想看 SOPR/AVIV/成本价这些细节点过去看。
+- **LTH-MVRV / STH-MVRV 从 checkonchain 图表页读取**：没有当天更新的免费 API(bitcoin-data.com 免费层延迟 7 天)，checkonchain 的公开图表页内嵌了完整数据并更新到当天，所以直接从页面里读 Plotly 数据：LTH 页取 `LTH-MVRV` 线(日频，2013 年起，约 1.9MB)；STH 页是小时数据(约 16MB)，STH-MVRV 被画成两条——`(in Profit)` = max(值, 1)、`(in Loss)` = min(值, 1)，高于 1 取前者、否则取后者，每个 UTC 日取最后一个小时的值。新版 Plotly 把数组编码成 `{"dtype": "f8", "bdata": <base64>}`，要先解码。和 bitcoin-data.com 在 1455 个重叠日上核对：STH 平均差 -0.35%、LTH +0.64%，最后一个共同日的比值差 0.4%。这是解析图表、不是正式接口：页面改版、线名变化、数据过旧(超过 3 天)或数值超出合理范围都会让 `fetch_lth_sth_checkonchain()` 抛错，`main()` 随即整体退回 bitcoin-data.com(延迟约 7 天，2 个请求，限速 10 请求/小时)。两条线永远同源，比值不会混入两种口径。卡片底部会显示当前用的是哪个源。
+- **LTH/STH 比值线**：两个指标的分子都是现价，日变化相关性约 0.96，所以两条线天然近乎平行，看不出收敛。比值 = LTH-MVRV ÷ STH-MVRV = 短期持有者成本 ÷ 长期持有者成本，价格被约掉，才是收敛信号本身。历次熊底：2015 年 0.81、2019 年 0.88、2023 年初 0.88；高点 2025-02 约 3.74。状态点：比值 < 1.2 绿、> 2.5 橙，其余中性(经验阈值)。
 
 ## 本地跑一次抓取脚本
 

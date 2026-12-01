@@ -9,10 +9,12 @@
 字段契约见 README.md 和项目根目录的 data.json。
 """
 
+import base64
 import json
 import math
 import os
 import re
+import struct
 import sys
 import traceback
 from datetime import datetime, timezone
@@ -172,12 +174,97 @@ def compute_mvrv_from_coinmetrics(cm_series):
 
 
 # ---------------------------------------------------------------------------
-# bitcoin-data.com — free, unofficial community mirror API (no key). Now used
-# only for LTH-MVRV / STH-MVRV, which have no free fresher source. Since late
-# 2026 its free tier returns data 7 days behind ("delayed": true, real-time
-# needs a subscription), and it's rate limited to 10 requests/hour — fine for
-# a once-a-day cron (2 requests/run), NOT fine for repeated local testing.
-# History only goes back to ~2022.
+# LTH-MVRV / STH-MVRV — primary source: checkonchain's public chart pages.
+#
+# There's no free API that's current: bitcoin-data.com's free tier is 7 days
+# behind ("delayed": true). checkonchain's chart pages embed their full data
+# (Plotly traces) and are updated through the current day, so we read the
+# numbers out of the page. Verified against bitcoin-data.com over 1455
+# overlapping days: STH mean diff -0.35% (taking each UTC day's last hourly
+# value), LTH +0.64%; the LTH/STH ratio differed 0.4% on the last common day.
+#
+# This is parsing a chart, not an API — if checkonchain changes the page,
+# fetch_lth_sth_checkonchain() raises and main() falls back to bitcoin-data.com
+# (still works, just 7 days behind). Both lines always come from the same
+# source so the ratio between them never mixes methodologies.
+#
+# Page details, checked 2026-12-01:
+#  - LTH page: trace "LTH-MVRV", daily, from 2013. ~1.9 MB.
+#  - STH page: hourly (~16 MB). The STH-MVRV line is drawn as two traces on
+#    the same timestamps: "(in Profit)" = max(v, 1) and "(in Loss)" =
+#    min(v, 1). The real value is the Profit trace when it's above 1, else
+#    the Loss trace.
+#  - Newer Plotly encodes arrays as {"dtype": "f8", "bdata": <base64>}.
+# ---------------------------------------------------------------------------
+CHECKONCHAIN_LTH_URL = "https://charts-cdn.checkonchain.com/btconchain/unrealised/mvrv_lth/mvrv_lth_dark.html"
+CHECKONCHAIN_STH_URL = "https://charts-cdn.checkonchain.com/btconchain/unrealised/sthmvrv_indicator/sthmvrv_indicator_dark.html"
+_PLOTLY_DTYPES = {"f8": "d", "f4": "f", "i4": "i", "i2": "h", "i1": "b", "u1": "B", "u2": "H", "u4": "I"}
+
+
+def _plotly_array(v):
+    if isinstance(v, dict) and "bdata" in v:
+        raw = base64.b64decode(v["bdata"])
+        fmt = _PLOTLY_DTYPES[v["dtype"]]
+        n = len(raw) // struct.calcsize(fmt)
+        return list(struct.unpack("<%d%s" % (n, fmt), raw))
+    return v
+
+
+def _plotly_traces(url):
+    r = requests.get(url, headers=UA_HEADERS, timeout=120)
+    r.raise_for_status()
+    r.encoding = "utf-8"
+    html = r.text
+    i = html.find("Plotly.newPlot(")
+    j = html.find("[", i)
+    if i < 0 or j < 0:
+        raise RuntimeError(f"no Plotly data found at {url}")
+    traces, _ = json.JSONDecoder().raw_decode(html[j:])
+    return {t.get("name"): t for t in traces}
+
+
+def _finite(v):
+    return v is not None and v == v  # NaN != NaN
+
+
+def fetch_lth_sth_checkonchain():
+    lth_t = _plotly_traces(CHECKONCHAIN_LTH_URL).get("LTH-MVRV")
+    sth_traces = _plotly_traces(CHECKONCHAIN_STH_URL)
+    prof, loss = sth_traces.get("STH-MVRV (in Profit)"), sth_traces.get("STH-MVRV (in Loss)")
+    if not (lth_t and prof and loss):
+        raise RuntimeError("checkonchain trace names changed (LTH-MVRV / STH-MVRV (in Profit|Loss))")
+
+    lth = {}
+    for x, y in zip(_plotly_array(lth_t["x"]), _plotly_array(lth_t["y"])):
+        if _finite(y):
+            lth[str(x)[:10]] = float(y)
+
+    xs, py, ly = _plotly_array(prof["x"]), _plotly_array(prof["y"]), _plotly_array(loss["y"])
+    if not (len(xs) == len(py) == len(ly)):
+        raise RuntimeError("checkonchain STH profit/loss traces no longer share timestamps")
+    sth = {}
+    for x, a, b in zip(xs, py, ly):
+        v = a if _finite(a) and a > 1.0 else b
+        if _finite(v):
+            sth[str(x)[:10]] = float(v)  # timestamps ascend, so the day's last hour wins
+
+    today = datetime.now(timezone.utc).date()
+    for name, series in (("LTH", lth), ("STH", sth)):
+        if len(series) < 1000:
+            raise RuntimeError(f"checkonchain {name} series too short ({len(series)})")
+        newest = datetime.strptime(max(series), "%Y-%m-%d").date()
+        if (today - newest).days > 3:
+            raise RuntimeError(f"checkonchain {name} data stale (newest {newest})")
+        vals = list(series.values())[-60:]
+        if not all(0.2 < v < 20 for v in vals):
+            raise RuntimeError(f"checkonchain {name} values out of range, parsing likely broken")
+    return sorted(lth.items()), sorted(sth.items())
+
+
+# ---------------------------------------------------------------------------
+# bitcoin-data.com — fallback for LTH/STH-MVRV only, used when the
+# checkonchain parse fails. Free tier is 7 days behind ("delayed": true) and
+# rate limited to 10 requests/hour; history only goes back to ~2022.
 # ---------------------------------------------------------------------------
 BITCOIN_DATA_BASE = "https://bitcoin-data.com/v1"
 
@@ -203,10 +290,13 @@ def fetch_sth_mvrv_bitcoindata():
 
 
 def compute_lth_sth_mvrv_history(lth_pairs, sth_pairs):
-    """Both series cover the same ~4-year window (bitcoin-data.com's history
-    depth), so this is a straight union-of-dates align rather than the
-    weekly-resample trick cost-basis needed to bridge full-history price
-    against a shorter realized-price range."""
+    """{dates, lth_mvrv, sth_mvrv, ratio} on the union of dates.
+
+    ratio = LTH-MVRV / STH-MVRV. Both share price as numerator, so their
+    daily moves are ~96% correlated and the two lines look parallel; the
+    ratio cancels price out (it equals STH cost basis / LTH cost basis) and
+    is the actual convergence signal: ~1 = fully converged.
+    """
     lth_map = dict(lth_pairs)
     sth_map = dict(sth_pairs)
     dates = sorted(set(lth_map) | set(sth_map))
@@ -214,15 +304,21 @@ def compute_lth_sth_mvrv_history(lth_pairs, sth_pairs):
         raise RuntimeError("not enough overlapping LTH/STH-MVRV history")
     lth_series = [round(lth_map[d], 4) if d in lth_map else None for d in dates]
     sth_series = [round(sth_map[d], 4) if d in sth_map else None for d in dates]
-
+    ratio_series = [
+        round(l / s, 4) if l is not None and s else None for l, s in zip(lth_series, sth_series)
+    ]
+    # STH history starts in 2010 on checkonchain but LTH only in 2013; start
+    # the chart where both exist instead of showing a lone STH line.
+    start = next(i for i, r in enumerate(ratio_series) if r is not None)
+    dates = dates[start:]
+    series = {"lth_mvrv": lth_series[start:], "sth_mvrv": sth_series[start:], "ratio": ratio_series[start:]}
     if len(dates) <= 730:
-        return {"dates": dates, "lth_mvrv": lth_series, "sth_mvrv": sth_series}
+        return {"dates": dates, **series}
     cut = len(dates) - 730
-    return {
-        "dates": dates[:cut][::7] + dates[cut:],
-        "lth_mvrv": lth_series[:cut][::7] + lth_series[cut:],
-        "sth_mvrv": sth_series[:cut][::7] + sth_series[cut:],
-    }
+    out = {"dates": dates[:cut][::7] + dates[cut:]}
+    for k, v in series.items():
+        out[k] = v[:cut][::7] + v[cut:]
+    return out
 
 
 def _weekly_resample(daily_pairs):
@@ -544,8 +640,14 @@ def main():
     if cm_series and realized_pairs:
         cost_basis_result, _ = safe("cost-basis history compute", compute_cost_basis_history, cm_series, realized_pairs)
 
-    lth_pairs, _ = safe("lth-mvrv (bitcoin-data.com)", fetch_lth_mvrv_bitcoindata)
-    sth_pairs, _ = safe("sth-mvrv (bitcoin-data.com)", fetch_sth_mvrv_bitcoindata)
+    lth_sth_source = "checkonchain"
+    coc, _ = safe("lth/sth-mvrv (checkonchain)", fetch_lth_sth_checkonchain)
+    if coc:
+        lth_pairs, sth_pairs = coc
+    else:
+        lth_sth_source = "bitcoin-data.com"
+        lth_pairs, _ = safe("lth-mvrv (bitcoin-data.com fallback)", fetch_lth_mvrv_bitcoindata)
+        sth_pairs, _ = safe("sth-mvrv (bitcoin-data.com fallback)", fetch_sth_mvrv_bitcoindata)
     lth_sth_result = None
     if lth_pairs and sth_pairs:
         lth_sth_result, _ = safe("lth/sth-mvrv history compute", compute_lth_sth_mvrv_history, lth_pairs, sth_pairs)
@@ -620,7 +722,7 @@ def main():
         data.get("lth_sth_mvrv_history"),
         {
             "value": None, "asof": lth_sth_result["dates"][-1] if lth_sth_result else None,
-            "source": "bitcoin-data.com",
+            "source": lth_sth_source,
             "extra": lth_sth_result,
         } if lth_sth_result else None,
         stale=True,

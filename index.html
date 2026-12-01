@@ -91,11 +91,11 @@
 
       <article class="card card-wide" data-card="lth-sth">
         <header class="card-head">
-          <h3>LTH-MVRV / STH-MVRV 收敛<span class="info-dot" tabindex="0" data-tip="两条线的间距就是收敛程度：收口(换手完成)还是张口(分发未完)，不用看具体数字。">?</span></h3>
+          <h3>LTH-MVRV / STH-MVRV 收敛<span class="info-dot" tabindex="0" data-tip="LTH-MVRV 和 STH-MVRV 分子都是现价，所以两条线天然近乎平行。白线比值 = LTH-MVRV ÷ STH-MVRV，把价格约掉，只剩两类持有者成本之比：往 1 靠近 = 收口(换手完成)，往上走 = 张口(分发未完)。">?</span></h3>
           <span class="status-dot" id="dot-lth-sth"></span>
         </header>
         <div class="card-body">
-          <div class="dual-stat">
+          <div class="dual-stat triple-stat">
             <div class="stat-block">
               <span class="stat-label">LTH-MVRV(长期持有者)</span>
               <span class="stat-value" id="val-lth-mvrv">—</span>
@@ -104,22 +104,25 @@
               <span class="stat-label">STH-MVRV(短期持有者)</span>
               <span class="stat-value" id="val-sth-mvrv">—</span>
             </div>
+            <div class="stat-block">
+              <span class="stat-label">LTH/STH 比值(1 = 完全收口)</span>
+              <span class="stat-value" id="val-lth-sth-ratio">—</span>
+            </div>
           </div>
           <div class="sparkline-wrap sparkline-wrap-md">
             <canvas id="spark-lth-sth"></canvas>
           </div>
           <div class="chart-legend" id="legend-lth-sth"></div>
           <div class="live-links">
-            看当天实时数据：
+            checkonchain 原图：
             <a href="https://charts.checkonchain.com/btconchain/unrealised/mvrv_lth/mvrv_lth_dark.html" target="_blank" rel="noopener noreferrer">LTH-MVRV ↗</a>
             <a href="https://charts.checkonchain.com/btconchain/unrealised/sthmvrv_indicator/sthmvrv_indicator_dark.html" target="_blank" rel="noopener noreferrer">STH-MVRV ↗</a>
-            <span class="live-links-src">checkonchain</span>
           </div>
         </div>
-        <p class="interpretation">长/短期持有者盈利水平收口 = 换手完成、卖压枯竭 = 底部确认；张口 = 分发未完、可能还需一波卖出。这一格看形态即可。</p>
+        <p class="interpretation">看白线比值：越接近 1 = 长/短期持有者盈利水平收口 = 换手完成、卖压枯竭 = 底部确认；越往上 = 张口、分发未完。历次熊底比值约 0.8–0.9(2015 年 0.81、2019 年 0.88、2023 年初 0.88)，牛市高点 3–3.7。看方向，不看单日数字。</p>
         <footer class="card-foot">
           <span class="asof" id="asof-lth-sth">—</span>
-          <span class="source">bitcoin-data.com(免费层延迟约 7 天)</span>
+          <span class="source" id="src-lth-sth">—</span>
         </footer>
       </article>
 
