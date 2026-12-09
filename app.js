@@ -1,49 +1,58 @@
 "use strict";
 
 const GITHUB_REPO_URL = "https://github.com/Badkido/btc-cycle-dashboard";
-
 const FETCH_TIMEOUT_MS = 8000;
+const DAY = 86400000;
 
-/* ---------------- formatters ---------------- */
+/* ---------------- 格式化 ---------------- */
 const fmtUSD = (v, digits = 0) =>
   v == null ? "—" : "$" + Number(v).toLocaleString("en-US", { maximumFractionDigits: digits, minimumFractionDigits: digits });
+const fmtInt = (v) => (v == null ? "—" : Number(v).toLocaleString("en-US", { maximumFractionDigits: 0 }));
 const fmtUSDCompact = (v) =>
-  v == null ? "—" : "$" + Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(v);
+  v == null ? "—" : (v < 0 ? "-$" : "$") + Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(Math.abs(v));
 const fmtPct = (v, digits = 1) => (v == null ? "—" : (v * 100).toFixed(digits) + "%");
 const fmtPctSigned = (v, digits = 1) => (v == null ? "—" : (v >= 0 ? "+" : "") + (v * 100).toFixed(digits) + "%");
-const fmtNum = (v, digits = 2) => (v == null ? "—" : Number(v).toFixed(digits));
 const fmtBTC = (v) => (v == null ? "—" : Number(v).toLocaleString("en-US", { maximumFractionDigits: 0 }) + " BTC");
-const fmtPercentileCaption = (pct) => {
-  if (pct == null) return "";
-  const pctInt = Math.round(pct * 100);
-  return `历史分位 ${pctInt}%(高于 ${pctInt}% 的历史交易日)`;
-};
-
-function daysStale(asof) {
-  if (!asof) return Infinity;
-  const d = new Date(asof);
-  if (isNaN(d)) return Infinity;
-  return (Date.now() - d.getTime()) / 86400000;
-}
+const fmtDate = (ms) => new Date(ms).toISOString().slice(5, 10).replace("-", "/");
 
 function setText(id, text) {
   const el = document.getElementById(id);
   if (el) el.textContent = text;
 }
 
-function setDot(id, state) {
+/* 判断用文字，不用信号灯：积极 / 中性 / 警惕 / 注意 */
+const STATE_WORD = {
+  "deep-green": ["积极", "up"],
+  green: ["积极", "up"],
+  neutral: ["中性", "mid"],
+  signal: ["注意", "mid"],
+  orange: ["警惕", "down"],
+  red: ["警惕", "down"],
+};
+function setStatus(id, word, tone) {
   const el = document.getElementById(id);
-  if (el) el.dataset.state = state || "neutral";
+  if (!el) return;
+  el.textContent = word;
+  el.className = "status " + (tone || "mid");
+}
+function setDot(id, state) {
+  const [w, t] = STATE_WORD[state] || STATE_WORD.neutral;
+  setStatus(id, w, t);
 }
 
 function setAsof(id, asof, stale) {
   const el = document.getElementById(id);
   if (!el) return;
-  const label = asof ? `截至 ${asof}` : "暂无数据";
-  el.innerHTML = stale ? `${label} <span class="stale-flag">· 陈旧</span>` : label;
+  el.textContent = asof ? `截至 ${asof}` : "暂无数据";
+  if (stale) {
+    const s = document.createElement("span");
+    s.className = "stale";
+    s.textContent = " · 陈旧";
+    el.appendChild(s);
+  }
 }
 
-/* ---------------- fetch helpers ---------------- */
+/* ---------------- 取数 ---------------- */
 async function fetchWithTimeout(url, opts = {}, timeout = FETCH_TIMEOUT_MS) {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeout);
@@ -54,6 +63,20 @@ async function fetchWithTimeout(url, opts = {}, timeout = FETCH_TIMEOUT_MS) {
   } finally {
     clearTimeout(id);
   }
+}
+
+// 现货行情：主站失败时用 Binance 官方行情镜像
+const SPOT_HOSTS = ["https://api.binance.com", "https://data-api.binance.vision"];
+async function fetchSpot(path) {
+  let err;
+  for (const h of SPOT_HOSTS) {
+    try {
+      return await fetchWithTimeout(h + path);
+    } catch (e) {
+      err = e;
+    }
+  }
+  throw err;
 }
 
 async function loadDataJson() {
@@ -67,8 +90,381 @@ async function loadDataJson() {
   }
 }
 
+/* ---------------- 图表（Chart.js，颜色跟随页面的浅色 / 深色） ---------------- */
+function theme() {
+  const cs = getComputedStyle(document.documentElement);
+  const v = (n) => cs.getPropertyValue(n).trim();
+  return { fg: v("--fg"), muted: v("--muted"), line: v("--line"), bg: v("--bg"), ok: v("--ok"), bad: v("--bad"), mono: v("--mono") };
+}
+function alpha(color, a) {
+  // #rrggbb → rgba
+  const m = /^#([0-9a-f]{6})$/i.exec(color);
+  if (!m) return color;
+  const n = parseInt(m[1], 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+
+const chartInstances = new Map();
+function destroyChart(id) {
+  const c = chartInstances.get(id);
+  if (c) {
+    c.destroy();
+    chartInstances.delete(id);
+  }
+}
+
+function tooltip(t, extra = {}) {
+  return {
+    enabled: true,
+    mode: "index",
+    intersect: false,
+    backgroundColor: t.bg,
+    borderColor: t.line,
+    borderWidth: 1,
+    padding: 6,
+    titleColor: t.muted,
+    titleFont: { family: t.mono, size: 11, weight: "normal" },
+    bodyColor: t.fg,
+    bodyFont: { family: t.mono, size: 12 },
+    boxWidth: 8,
+    boxHeight: 8,
+    ...extra,
+  };
+}
+
+function drawSparkline(canvasId, history, formatValue = null) {
+  destroyChart(canvasId);
+  const canvas = document.getElementById(canvasId);
+  if (!canvas || !window.Chart || !history || history.length < 2) return;
+  const t = theme();
+  const chart = new Chart(canvas, {
+    type: "line",
+    data: {
+      labels: history.map((h) => h[0]),
+      datasets: [{ data: history.map((h) => h[1]), borderColor: t.fg, borderWidth: 1.25, pointRadius: 0, pointHoverRadius: 3, pointHoverBackgroundColor: t.fg, tension: 0.1 }],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      interaction: { intersect: false, mode: "index" },
+      plugins: {
+        legend: { display: false },
+        tooltip: tooltip(t, { displayColors: false, callbacks: { label: (ctx) => (formatValue ? formatValue(ctx.parsed.y) : ctx.parsed.y) } }),
+      },
+      scales: { x: { display: false }, y: { display: false } },
+    },
+  });
+  chartInstances.set(canvasId, chart);
+}
+
+// series: [{ label, data, color, dashed, width, format }]
+const isDecade = (v) => v >= 1 && Math.abs(Math.log10(v) - Math.round(Math.log10(v))) < 1e-6;
+const decadeTick = (fmt) => (v) => (isDecade(v) ? fmt(v) : "");
+
+function drawMultiLineChart(canvasId, labels, series, formatValue = null, tickFmt = (v) => v, logScale = true) {
+  destroyChart(canvasId);
+  const canvas = document.getElementById(canvasId);
+  if (!canvas || !window.Chart || !labels || labels.length < 2) return;
+  const t = theme();
+  const chart = new Chart(canvas, {
+    type: "line",
+    data: {
+      labels,
+      datasets: series.map((s) => ({
+        label: s.label,
+        data: s.data,
+        borderColor: s.color,
+        backgroundColor: s.color,
+        borderWidth: s.width || 1.25,
+        borderDash: s.dashed ? [4, 3] : undefined,
+        pointRadius: 0,
+        pointHoverRadius: 3,
+        tension: 0.1,
+        spanGaps: true,
+      })),
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      interaction: { intersect: false, mode: "index" },
+      plugins: {
+        legend: { display: false },
+        tooltip: tooltip(t, {
+          filter: (item) => item.parsed.y != null,
+          callbacks: {
+            label: (ctx) => {
+              const fmt = series[ctx.datasetIndex].format || formatValue;
+              return `${ctx.dataset.label}: ${fmt ? fmt(ctx.parsed.y) : ctx.parsed.y}`;
+            },
+          },
+        }),
+      },
+      scales: {
+        x: { display: false },
+        y: {
+          type: logScale ? "logarithmic" : "linear",
+          position: "right",
+          border: { display: false },
+          grid: { color: logScale ? (ctx) => (isDecade(ctx.tick?.value) ? t.line : "transparent") : t.line },
+          ticks: { color: t.muted, font: { family: t.mono, size: 10 }, autoSkip: false, callback: logScale ? decadeTick(tickFmt) : tickFmt },
+        },
+      },
+    },
+  });
+  chartInstances.set(canvasId, chart);
+}
+
+function legend(id, series) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = "";
+  series.forEach((s) => {
+    const span = document.createElement("span");
+    const i = document.createElement("i");
+    if (s.dashed) i.className = "dash";
+    i.style.color = s.color;
+    span.appendChild(i);
+    span.appendChild(document.createTextNode(s.label));
+    el.appendChild(span);
+  });
+}
+
 /* ============================================================
- * LAYER 1 — 估值/成本
+ * 短线结构
+ * ============================================================ */
+// Binance K 线字段：[0]开盘时间 [1]开 [2]高 [3]低 [4]收 [6]收盘时间 [7]成交额(USDT) [10]主动买入成交额
+const K = (r) => ({ t: r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], ct: r[6], qv: +r[7], tb: +r[10] });
+
+const RULE = {
+  window: 30, // 在最近 30 根日线里找近期低点
+  preHigh: 20, // 低点之前 20 天里的高点 = 这段下跌的起点
+  minDrop: 0.15, // 跌幅不到 15% 不算急跌，规则不适用
+  volX: 1.5, // 成交额倍数门槛
+  taker: 0.5, // 现货主动买入占比门槛
+  flatPrice: 0.01, // 价格 3 日变化在 ±1% 内视为横盘
+  flatOi: 0.015, // 持仓 3 日变化在 ±1.5% 内视为持平
+};
+
+function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive) {
+  const now = Date.now();
+  const all = dailyRaw.map(K);
+  const D = all.filter((k) => k.ct < now); // 只用已收盘日线
+  const n = D.length;
+  const last = D[n - 1];
+
+  // 成交额倍数：最近一根已收盘日线 / 之前 30 日中位数（用中位数，避免投降日的巨量把基准抬高）
+  const prev30 = D.slice(n - 31, n - 1).map((k) => k.qv).sort((a, b) => a - b);
+  const med30 = (prev30[(prev30.length - 1) >> 1] + prev30[prev30.length >> 1]) / 2;
+  const volX = last.qv / med30;
+
+  // 现货主动买入占比（7 日合计）
+  const w7 = D.slice(n - 7);
+  const taker7 = w7.reduce((s, k) => s + k.tb, 0) / w7.reduce((s, k) => s + k.qv, 0);
+
+  // 近期低点、下跌起点、反弹高点、短线支撑
+  let iL = n - RULE.window;
+  for (let i = n - RULE.window; i < n; i++) if (D[i].l < D[iL].l) iL = i;
+  const low = D[iL];
+  const pre = D.slice(Math.max(0, iL - RULE.preHigh), iL + 1);
+  const preHigh = Math.max(...pre.map((k) => k.h));
+  const drop = 1 - low.l / preHigh;
+  const afterLow = D.slice(iL + 1, n - 1); // 低点之后、最近一根之前
+  const reboundHigh = afterLow.length ? Math.max(...afterLow.map((k) => k.h)) : null;
+  const supWin = D.slice(Math.max(iL + 1, n - 3), n - 1); // 前两根日线（不含低点当天）
+  const support = supWin.length ? Math.min(...supWin.map((k) => k.l)) : low.l;
+
+  // 反弹性质：近 3 日价格变化 × 未平仓量（BTC 计）变化
+  let nature = null;
+  if (oiHist?.length && h4Raw?.length) {
+    const t0 = +oiHist[0].timestamp;
+    const oi0 = +oiHist[0].sumOpenInterest;
+    const oi1 = oiLive ?? +oiHist[oiHist.length - 1].sumOpenInterest;
+    const h4 = h4Raw.map(K);
+    const k0 = h4.find((k) => k.t >= t0) || h4[0];
+    const p0 = k0.o;
+    const p1 = h4[h4.length - 1].c;
+    const dp = p1 / p0 - 1;
+    const doi = oi1 / oi0 - 1;
+    const pUp = dp > RULE.flatPrice, pDn = dp < -RULE.flatPrice;
+    const oUp = doi > RULE.flatOi, oDn = doi < -RULE.flatOi;
+    let label, tone;
+    if (pUp && oDn) [label, tone] = ["空头平仓", "mid"];
+    else if (pUp && oUp) [label, tone] = ["新资金进场", "up"];
+    else if (pUp) [label, tone] = ["现货推动", "up"];
+    else if (pDn && oUp) [label, tone] = ["新开空单", "down"];
+    else if (pDn && oDn) [label, tone] = ["多头离场", "down"];
+    else if (pDn) [label, tone] = ["现货抛售", "down"];
+    else [label, tone] = ["横盘", "mid"];
+    nature = { label, tone, dp, doi, price: p1 };
+  }
+
+  const checks = [
+    { name: "收盘站上反弹高点", cur: fmtInt(last.c), req: reboundHigh != null ? "> " + fmtInt(reboundHigh) : "—", ok: reboundHigh != null && last.c > reboundHigh },
+    { name: "成交额放大", cur: volX.toFixed(2) + " 倍", req: "≥ " + RULE.volX + " 倍", ok: volX >= RULE.volX },
+    { name: "现货主动买入（7 日）", cur: fmtPct(taker7), req: "≥ " + RULE.taker * 100 + "%", ok: taker7 >= RULE.taker },
+  ];
+  const weak = last.c < support && volX >= RULE.volX;
+  checks.push({ name: "转弱：放量跌破短线支撑", cur: fmtInt(last.c), req: "< " + fmtInt(support) + " 且放量", ok: weak, isRisk: true });
+
+  let state;
+  if (drop < RULE.minDrop) state = { word: "无急跌", tone: "mid", why: `近 30 日最大跌幅 ${fmtPct(drop, 0)}，不到 ${RULE.minDrop * 100}%，这组规则不适用` };
+  else if (iL >= n - 2) state = { word: "仍在下跌", tone: "down", why: `近期低点 ${fmtInt(low.l)} 出现在最近两根日线里` };
+  else if (checks[0].ok && checks[1].ok && checks[2].ok) state = { word: "企稳", tone: "up", why: "放量站上反弹高点，现货主动买盘接手" };
+  else if (weak) state = { word: "转弱", tone: "down", why: `放量跌破短线支撑 ${fmtInt(support)}` };
+  else {
+    const miss = checks.slice(0, 3).filter((c) => !c.ok).map((c) => c.name);
+    state = { word: "止跌，未企稳", tone: "mid", why: "未满足：" + miss.join("、") };
+  }
+
+  const livePrice = h4Raw?.length ? +h4Raw[h4Raw.length - 1][4] : null;
+  return { D, last, volX, taker7, low, iL, preHigh, drop, reboundHigh, support, nature, checks, state, livePrice };
+}
+
+function renderShortTerm(r) {
+  setStatus("st-status", r.state.word, r.state.tone);
+  const natureTxt = r.nature ? `；反弹性质：${r.nature.label}` : "";
+  const v = document.getElementById("st-view");
+  v.textContent = "";
+  const s = document.createElement("span");
+  s.className = "status " + r.state.tone;
+  s.textContent = r.state.word;
+  v.appendChild(s);
+  v.appendChild(document.createTextNode(` — ${r.state.why}${natureTxt}。`));
+
+  setText("st-taker", fmtPct(r.taker7));
+  document.getElementById("st-taker").className = "num " + (r.taker7 >= RULE.taker ? "up" : "");
+  setText("st-volx", r.volX.toFixed(2) + " 倍");
+  if (r.nature) {
+    setText("st-nature", r.nature.label);
+    document.getElementById("st-nature").className = "num " + (r.nature.tone === "mid" ? "" : r.nature.tone);
+    setText("st-nature-sub", `价 ${fmtPctSigned(r.nature.dp)} / 持仓 ${fmtPctSigned(r.nature.doi)}`);
+  } else {
+    setText("st-nature", "暂不可用");
+  }
+  setText("st-low", fmtInt(r.low.l));
+  setText("st-low-d", fmtDate(r.low.t) + ` · 较起点 -${fmtPct(r.drop, 0)}`);
+  setText("st-high", r.reboundHigh != null ? fmtInt(r.reboundHigh) : "—");
+  setText("st-sup", fmtInt(r.support));
+  setText("st-close", fmtInt(r.last.c));
+  setText("st-close-d", fmtDate(r.last.t));
+
+  const tb = document.querySelector("#t-st tbody");
+  tb.textContent = "";
+  r.checks.forEach((c) => {
+    const tr = document.createElement("tr");
+    if (c.isRisk) tr.className = "ratio";
+    [c.name, c.cur, c.req].forEach((txt, i) => {
+      const td = document.createElement("td");
+      td.textContent = txt;
+      if (i) td.className = "n";
+      tr.appendChild(td);
+    });
+    const td = document.createElement("td");
+    td.className = "status " + (c.isRisk ? (c.ok ? "down" : "mid") : c.ok ? "up" : "mid");
+    td.textContent = c.isRisk ? (c.ok ? "已触发" : "未触发") : c.ok ? "满足" : "未满足";
+    tr.appendChild(td);
+    tb.appendChild(tr);
+  });
+
+  const nowStr = new Date().toLocaleString("zh-CN", { hour12: false });
+  setText("st-asof", `取数 ${nowStr} · Binance 现货日线 / 4 小时线、合约未平仓量 · 浏览器实时计算`);
+  drawShortTermChart(r);
+}
+
+function drawShortTermChart(r) {
+  const id = "c-st";
+  destroyChart(id);
+  const canvas = document.getElementById(id);
+  if (!canvas || !window.Chart) return;
+  const t = theme();
+  const D = r.D.slice(-30);
+  const labels = D.map((k) => fmtDate(k.t));
+  const flat = (v) => D.map(() => v);
+  const lines = [
+    { label: "收盘价", data: D.map((k) => k.c), color: t.fg, width: 1.5 },
+    { label: "反弹高点", data: r.reboundHigh != null ? flat(r.reboundHigh) : [], color: t.ok, dashed: true },
+    { label: "短线支撑", data: flat(r.support), color: t.muted, dashed: true },
+    { label: "近期低点", data: flat(r.low.l), color: t.bad, dashed: true },
+  ];
+  const chart = new Chart(canvas, {
+    data: {
+      labels,
+      datasets: [
+        ...lines.map((s) => ({
+          type: "line",
+          label: s.label,
+          data: s.data,
+          borderColor: s.color,
+          backgroundColor: s.color,
+          borderWidth: s.width || 1,
+          borderDash: s.dashed ? [4, 3] : undefined,
+          pointRadius: 0,
+          pointHoverRadius: s.dashed ? 0 : 3,
+          tension: 0.1,
+          yAxisID: "y",
+        })),
+        {
+          type: "bar",
+          label: "成交额",
+          data: D.map((k) => k.qv),
+          backgroundColor: alpha(t.muted, 0.3),
+          hoverBackgroundColor: alpha(t.muted, 0.6),
+          yAxisID: "v",
+          barPercentage: 0.9,
+          categoryPercentage: 1,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      interaction: { intersect: false, mode: "index" },
+      plugins: {
+        legend: { display: false },
+        tooltip: tooltip(t, {
+          filter: (item) => item.datasetIndex === 0 || item.datasetIndex === 4,
+          callbacks: { label: (ctx) => (ctx.datasetIndex === 4 ? `成交额: ${fmtUSDCompact(ctx.parsed.y)}` : `收盘: ${fmtInt(ctx.parsed.y)}`) },
+        }),
+      },
+      scales: {
+        x: { grid: { display: false }, border: { color: t.line }, ticks: { color: t.muted, font: { family: t.mono, size: 10 }, maxTicksLimit: 6, maxRotation: 0 } },
+        y: { stack: "st", stackWeight: 3, position: "right", border: { display: false }, grid: { color: t.line }, ticks: { color: t.muted, font: { family: t.mono, size: 10 }, maxTicksLimit: 5, callback: (v) => fmtInt(v) } },
+        v: { stack: "st", stackWeight: 1, offset: true, position: "right", beginAtZero: true, border: { display: false }, grid: { display: false }, ticks: { display: false } },
+      },
+    },
+  });
+  chartInstances.set(id, chart);
+  legend("legend-st", [...lines.filter((s) => s.data.length), { label: "成交额（柱）", color: alpha(t.muted, 0.6) }]);
+}
+
+async function loadShortTerm(oiLive) {
+  const [daily, h4, oiHist] = await Promise.all([
+    fetchSpot("/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=60"),
+    fetchSpot("/api/v3/klines?symbol=BTCUSDT&interval=4h&limit=20"),
+    fetchWithTimeout("https://fapi.binance.com/futures/data/openInterestHist?symbol=BTCUSDT&period=4h&limit=19").catch((e) => {
+      console.warn("OI history failed", e);
+      return null;
+    }),
+  ]);
+  return shortTermCompute(daily, h4, oiHist, oiLive);
+}
+
+function shortTermFailed(e) {
+  console.error("short-term failed", e);
+  setStatus("st-status", "暂不可用", "mid");
+  setText("st-view", "Binance 行情获取失败（网络或地区限制），短线状态暂不可用。");
+  const card = document.getElementById("st-card");
+  const p = document.createElement("p");
+  p.className = "fail";
+  p.textContent = "Binance 行情获取失败，刷新重试；若在受限地区，需要换网络。";
+  card.insertBefore(p, card.querySelector(".tiles"));
+}
+
+/* ============================================================
+ * 1 · 估值 / 成本
  * ============================================================ */
 function renderMvrvZ(data) {
   const f = data?.mvrv_z;
@@ -80,9 +476,8 @@ function renderMvrvZ(data) {
   }
   const z = f.value;
   setText("val-mvrv-z", z.toFixed(2));
-  setText("sub-mvrv-z", f.extra?.mvrv_ratio != null ? `MVRV 比率 ${f.extra.mvrv_ratio.toFixed(2)}x` : "");
+  setText("sub-mvrv-z", f.extra?.mvrv_ratio != null ? `${f.extra.mvrv_ratio.toFixed(2)}x` : "—");
   setAsof("asof-mvrv-z", f.asof, f.stale);
-
   let state = "neutral";
   if (z < 0) state = "deep-green";
   else if (z < 2) state = "green";
@@ -90,204 +485,52 @@ function renderMvrvZ(data) {
   else if (z < 6) state = "orange";
   else state = "red";
   setDot("dot-mvrv-z", state);
-
-  drawSparkline("spark-mvrv-z", f.extra?.history || [], "#f2a900", (v) => `Z = ${v.toFixed(2)}`);
-}
-
-const chartInstances = new Map();
-
-function destroyChart(canvasId) {
-  const existing = chartInstances.get(canvasId);
-  if (existing) {
-    existing.destroy();
-    chartInstances.delete(canvasId);
-  }
-}
-
-function sparklineTooltip(formatValue) {
-  return {
-    enabled: true,
-    mode: "index",
-    intersect: false,
-    displayColors: false,
-    backgroundColor: "#1d1f24",
-    borderColor: "#26282e",
-    borderWidth: 1,
-    padding: 8,
-    titleColor: "#9a9ca3",
-    titleFont: { size: 10 },
-    bodyColor: "#e8e9ec",
-    bodyFont: { size: 12, weight: "bold" },
-    callbacks: {
-      label: (ctx) => (formatValue ? formatValue(ctx.parsed.y) : ctx.parsed.y),
-    },
-  };
-}
-
-function drawSparkline(canvasId, history, color = "#f2a900", formatValue = null) {
-  destroyChart(canvasId);
-  const canvas = document.getElementById(canvasId);
-  if (!canvas || !window.Chart || !history || history.length < 2) return;
-  const labels = history.map((h) => h[0]);
-  const values = history.map((h) => h[1]);
-  const chart = new Chart(canvas, {
-    type: "line",
-    data: {
-      labels,
-      datasets: [
-        {
-          data: values,
-          borderColor: color,
-          borderWidth: 1.5,
-          pointRadius: 0,
-          pointHoverRadius: 3,
-          pointHoverBackgroundColor: color,
-          pointHoverBorderColor: "#0a0b0d",
-          tension: 0.15,
-          fill: false,
-        },
-      ],
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      animation: false,
-      interaction: { intersect: false, mode: "index" },
-      plugins: { legend: { display: false }, tooltip: sparklineTooltip(formatValue) },
-      scales: {
-        x: { display: false },
-        y: { display: false, grid: { display: false } },
-      },
-      elements: { line: { capBezierPoints: false } },
-    },
-  });
-  chartInstances.set(canvasId, chart);
-}
-
-function drawMultiLineChart(canvasId, labels, series, formatValue = null) {
-  // series: [{ label, data, color, dashed }]
-  destroyChart(canvasId);
-  const canvas = document.getElementById(canvasId);
-  if (!canvas || !window.Chart || !labels || labels.length < 2) return;
-  const chart = new Chart(canvas, {
-    type: "line",
-    data: {
-      labels,
-      datasets: series.map((s) => ({
-        label: s.label,
-        data: s.data,
-        borderColor: s.color,
-        backgroundColor: s.color,
-        borderWidth: s.width || 1.5,
-        borderDash: s.dashed ? [4, 3] : undefined,
-        pointRadius: 0,
-        pointHoverRadius: 3,
-        pointHoverBorderColor: "#0a0b0d",
-        tension: 0.1,
-        fill: false,
-        spanGaps: true,
-      })),
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      animation: false,
-      interaction: { intersect: false, mode: "index" },
-      plugins: {
-        legend: { display: false },
-        tooltip: {
-          enabled: true,
-          mode: "index",
-          intersect: false,
-          displayColors: true,
-          boxWidth: 8,
-          boxHeight: 8,
-          backgroundColor: "#1d1f24",
-          borderColor: "#26282e",
-          borderWidth: 1,
-          padding: 8,
-          titleColor: "#9a9ca3",
-          titleFont: { size: 10 },
-          bodyColor: "#e8e9ec",
-          bodyFont: { size: 11 },
-          filter: (item) => item.parsed.y != null,
-          callbacks: {
-            label: (ctx) => {
-              const fmt = series[ctx.datasetIndex].format || formatValue;
-              return `${ctx.dataset.label}: ${fmt ? fmt(ctx.parsed.y) : ctx.parsed.y}`;
-            },
-          },
-        },
-      },
-      scales: {
-        x: { display: false },
-        y: {
-          display: true,
-          type: "logarithmic",
-          position: "right",
-          grid: { color: "rgba(255,255,255,0.05)" },
-          ticks: { color: "#6b6d74", font: { size: 9 }, maxTicksLimit: 4 },
-        },
-      },
-    },
-  });
-  chartInstances.set(canvasId, chart);
+  drawSparkline("spark-mvrv-z", f.extra?.history || [], (v) => `Z = ${v.toFixed(2)}`);
 }
 
 function renderCostBasis(data) {
   const price = data?.price?.value;
   const realized = data?.realized_price?.value;
   const ma200w = data?.ma_200w?.value;
-
   setText("val-price-cb", fmtUSD(price));
   setText("val-realized", fmtUSD(realized));
   setText("val-200w", fmtUSD(ma200w));
-
   const asof = data?.price?.asof || data?.realized_price?.asof;
   const stale = !!(data?.price?.stale || data?.realized_price?.stale || data?.ma_200w?.stale);
   setAsof("asof-cost-basis", asof, stale);
-
   if (price == null || realized == null || ma200w == null) {
     setDot("dot-cost-basis", "neutral");
     return;
   }
-
   const floor = Math.max(realized, ma200w);
   let state = "neutral";
   if (price < Math.min(realized, ma200w)) state = "deep-green";
   else if (price < floor * 1.1) state = "green";
   setDot("dot-cost-basis", state);
 
-  // position markers along [0, floor*1.6] range, clamped
-  const rangeMax = floor * 1.6;
-  const pos = (v) => Math.max(2, Math.min(98, (v / rangeMax) * 100));
-  const priceEl = document.getElementById("marker-price");
-  const realizedEl = document.getElementById("marker-realized");
-  const ma200wEl = document.getElementById("marker-200w");
-  if (priceEl) priceEl.style.left = pos(price) + "%";
-  if (realizedEl) realizedEl.style.left = pos(realized) + "%";
-  if (ma200wEl) ma200wEl.style.left = pos(ma200w) + "%";
+  const lo = Math.min(price, realized, ma200w) * 0.8;
+  const hi = Math.max(price, realized, ma200w) * 1.15;
+  const pos = (v) => Math.max(2, Math.min(98, ((v - lo) / (hi - lo)) * 100));
+  [["marker-price", price], ["marker-realized", realized], ["marker-200w", ma200w]].forEach(([id, v]) => {
+    const el = document.getElementById(id);
+    if (el) el.style.left = pos(v) + "%";
+  });
 }
 
 function renderCostBasisHistory(data) {
   const h = data?.cost_basis_history?.extra;
-  const legendEl = document.getElementById("legend-cost-basis");
   if (!h || !h.dates || h.dates.length < 2) {
     destroyChart("spark-cost-basis");
-    if (legendEl) legendEl.innerHTML = "";
     return;
   }
+  const t = theme();
   const series = [
-    { label: "现价(周)", data: h.price, color: "#f2a900" },
-    { label: "实现价", data: h.realized_price, color: "#5aa9e6" },
-    { label: "200周线", data: h.ma_200w, color: "#9a9ca3", dashed: true },
+    { label: "现价（周）", data: h.price, color: t.fg, width: 1.5 },
+    { label: "实现价", data: h.realized_price, color: t.muted },
+    { label: "200 周线", data: h.ma_200w, color: t.muted, dashed: true },
   ];
-  drawMultiLineChart("spark-cost-basis", h.dates, series, (v) => fmtUSD(v));
-  if (legendEl) {
-    legendEl.innerHTML = series
-      .map((s) => `<span class="chart-legend-item"><span class="chart-legend-swatch" style="background:${s.color}"></span>${s.label}</span>`)
-      .join("");
-  }
+  drawMultiLineChart("spark-cost-basis", h.dates, series, (v) => fmtUSD(v), fmtUSDCompact);
+  legend("legend-cost-basis", series);
 }
 
 function renderLthSthMvrv(data) {
@@ -296,44 +539,29 @@ function renderLthSthMvrv(data) {
   const last = (arr) => (arr?.length ? arr[arr.length - 1] : null);
   const lthLast = last(h?.lth_mvrv);
   const sthLast = last(h?.sth_mvrv);
-  // older data.json written before the ratio series existed has no h.ratio
   const ratioLast = last(h?.ratio) ?? (lthLast != null && sthLast ? lthLast / sthLast : null);
   setText("val-lth-mvrv", lthLast != null ? `${lthLast.toFixed(2)}x` : "—");
   setText("val-sth-mvrv", sthLast != null ? `${sthLast.toFixed(2)}x` : "—");
   setText("val-lth-sth-ratio", ratioLast != null ? ratioLast.toFixed(2) : "—");
   setAsof("asof-lth-sth", f?.asof, f?.stale);
-  setText(
-    "src-lth-sth",
-    f?.source === "checkonchain" ? "checkonchain(每日抓取)" : f?.source ? `${f.source}(延迟约 7 天)` : ""
-  );
+  setText("src-lth-sth", f?.source === "checkonchain" ? "checkonchain（每日抓取）" : f?.source ? `${f.source}（延迟约 7 天）` : "—");
 
-  const legendEl = document.getElementById("legend-lth-sth");
   if (!h || !h.dates || h.dates.length < 2) {
     destroyChart("spark-lth-sth");
-    if (legendEl) legendEl.innerHTML = "";
     setDot("dot-lth-sth", "neutral");
     return;
   }
-
-  const ratioSeries =
-    h.ratio || h.lth_mvrv.map((l, i) => (l != null && h.sth_mvrv[i] ? l / h.sth_mvrv[i] : null));
+  const t = theme();
+  const ratioSeries = h.ratio || h.lth_mvrv.map((l, i) => (l != null && h.sth_mvrv[i] ? l / h.sth_mvrv[i] : null));
   const series = [
-    // the two MVRV lines are dimmed so the ratio (the actual signal) stands
-    // out — when STH-MVRV sits near 1 the ratio tracks LTH-MVRV closely
-    { label: "LTH-MVRV", data: h.lth_mvrv, color: "rgba(242, 169, 0, 0.5)" },
-    { label: "STH-MVRV", data: h.sth_mvrv, color: "rgba(90, 169, 230, 0.5)" },
-    { label: "LTH/STH 比值", data: ratioSeries, color: "#e8e9ec", width: 2.25, format: (v) => v.toFixed(2) },
+    { label: "LTH-MVRV", data: h.lth_mvrv, color: alpha(t.muted, 0.7) },
+    { label: "STH-MVRV", data: h.sth_mvrv, color: alpha(t.muted, 0.7), dashed: true },
+    { label: "LTH/STH 比值", data: ratioSeries, color: t.fg, width: 2, format: (v) => v.toFixed(2) },
   ];
-  drawMultiLineChart("spark-lth-sth", h.dates, series, (v) => `${v.toFixed(2)}x`);
-  if (legendEl) {
-    legendEl.innerHTML = series
-      .map((s) => `<span class="chart-legend-item"><span class="chart-legend-swatch" style="background:${s.color}"></span>${s.label}</span>`)
-      .join("");
-  }
+  drawMultiLineChart("spark-lth-sth", h.dates, series, (v) => `${v.toFixed(2)}x`, (v) => String(v));
+  legend("legend-lth-sth", series);
 
-  // Ratio ~1 = fully converged. Bear-market lows are consistent: 0.77
-  // (2015), 0.88 (2019), 0.87 (2023). Peaks shrink every cycle: 19.8 (2013),
-  // 17.4 (2017), 8.75 (2021), 3.74 (2025), so the low end is the reliable one.
+  // 熊底比值稳定在 0.8–0.9；顶部逐轮下降，所以只用低端做判断
   let state = "neutral";
   if (ratioLast != null) {
     if (ratioLast < 1.2) state = "green";
@@ -343,25 +571,24 @@ function renderLthSthMvrv(data) {
 }
 
 /* ============================================================
- * LAYER 2 — 波动率
+ * 2 · 波动率
  * ============================================================ */
 function renderVol(data, rtDvol) {
   const rv = data?.realized_vol;
   setText("val-realized-vol", rv?.value != null ? fmtPct(rv.value, 1) : "—");
-  setText("pct-realized-vol", fmtPercentileCaption(rv?.extra?.percentile));
+  const pct = rv?.extra?.percentile;
+  setText("pct-realized-vol", pct != null ? `历史分位 ${Math.round(pct * 100)}%` : "");
   const dvolVal = rtDvol?.value ?? rv?.extra?.dvol_fallback;
   setText("val-dvol", dvolVal != null ? dvolVal.toFixed(1) + "%" : "—");
   setAsof("asof-vol", rv?.asof, rv?.stale);
-
-  let state = "neutral";
-  if (rv?.extra?.percentile != null && rv.extra.percentile < 0.2) state = "signal";
-  setDot("dot-vol", state);
-
-  drawSparkline("spark-realized-vol", rv?.extra?.history || [], "#5aa9e6", (v) => fmtPct(v, 1));
+  if (pct != null && pct < 0.2) setStatus("dot-vol", "压缩，将变盘", "mid");
+  else if (pct != null && pct > 0.8) setStatus("dot-vol", "高波动", "mid");
+  else setDot("dot-vol", "neutral");
+  drawSparkline("spark-realized-vol", rv?.extra?.history || [], (v) => fmtPct(v, 1));
 }
 
 /* ============================================================
- * LAYER 3 — 流动性/参与度
+ * 3 · 流动性 / 参与度
  * ============================================================ */
 function renderVolume(data) {
   const v = data?.volume;
@@ -370,68 +597,53 @@ function renderVolume(data) {
   const pct = v?.extra?.percentile;
   const fill = document.getElementById("fill-volume");
   if (fill) fill.style.width = pct != null ? Math.round(pct * 100) + "%" : "0%";
-  setText("caption-volume", fmtPercentileCaption(pct));
+  setText("caption-volume", pct != null ? `${Math.round(pct * 100)}%` : "—");
+  setDot("dot-volume", pct != null && pct < 0.2 ? "green" : "neutral");
+  drawSparkline("spark-volume", v?.extra?.history || [], (val) => fmtUSDCompact(val));
+}
 
-  let state = "neutral";
-  if (pct != null && pct < 0.2) {
-    state = "green";
-    fill && (fill.style.background = "var(--green)");
-  } else if (fill) {
-    fill.style.background = "var(--signal)";
+let tipEl = null;
+function showTip(target, text) {
+  if (!tipEl) {
+    tipEl = document.createElement("div");
+    tipEl.className = "hover-tip";
+    document.body.appendChild(tipEl);
   }
-  setDot("dot-volume", state);
-
-  drawSparkline("spark-volume", v?.extra?.history || [], "#1fa35c", (val) => fmtUSDCompact(val));
+  tipEl.textContent = text;
+  tipEl.style.display = "block";
+  const r = target.getBoundingClientRect();
+  tipEl.style.left = r.left + r.width / 2 + "px";
+  tipEl.style.top = r.top - 6 + "px";
 }
-
-let hoverTooltipEl = null;
-function showHoverTooltip(targetEl, text) {
-  if (!hoverTooltipEl) {
-    hoverTooltipEl = document.createElement("div");
-    hoverTooltipEl.className = "hover-tooltip";
-    document.body.appendChild(hoverTooltipEl);
-  }
-  hoverTooltipEl.textContent = text;
-  hoverTooltipEl.style.display = "block";
-  const rect = targetEl.getBoundingClientRect();
-  hoverTooltipEl.style.left = rect.left + rect.width / 2 + "px";
-  hoverTooltipEl.style.top = rect.top - 8 + "px";
-}
-function hideHoverTooltip() {
-  if (hoverTooltipEl) hoverTooltipEl.style.display = "none";
-}
+const hideTip = () => tipEl && (tipEl.style.display = "none");
 
 function renderEtf(data) {
   const e = data?.etf_flow;
   setText("val-etf", e?.value != null ? fmtUSDCompact(e.value * 1e6) : "—");
   setText("val-etf-cum", e?.extra?.cumulative != null ? fmtUSDCompact(e.extra.cumulative * 1e6) : "—");
   setAsof("asof-etf", e?.asof, e?.stale);
-
   const bars = document.getElementById("etf-bars");
   if (bars) {
-    bars.innerHTML = "";
+    bars.textContent = "";
     const trailing = (e?.extra?.history || []).slice(-30);
     const maxAbs = Math.max(1, ...trailing.map(([, v]) => Math.abs(v)));
     trailing.forEach(([date, value]) => {
       const bar = document.createElement("div");
       bar.className = "etf-bar " + (value >= 0 ? "pos" : "neg");
-      bar.style.height = Math.max(4, (Math.abs(value) / maxAbs) * 52) + "px";
+      bar.style.height = Math.max(2, (Math.abs(value) / maxAbs) * 52) + "px";
       const label = `${date}: ${value >= 0 ? "+" : "-"}${fmtUSDCompact(Math.abs(value) * 1e6)}`;
-      bar.addEventListener("mouseenter", () => showHoverTooltip(bar, label));
-      bar.addEventListener("mouseleave", hideHoverTooltip);
+      bar.addEventListener("mouseenter", () => showTip(bar, label));
+      bar.addEventListener("mouseleave", hideTip);
       bars.appendChild(bar);
     });
   }
-
-  let state = "neutral";
-  if (e?.value != null) state = e.value >= 0 ? "green" : "orange";
-  setDot("dot-etf", state);
+  setDot("dot-etf", e?.value == null ? "neutral" : e.value >= 0 ? "green" : "orange");
 }
 
 /* ============================================================
- * LAYER 4 — 情绪/杠杆
+ * 4 · 情绪 / 杠杆
  * ============================================================ */
-const FNG_LABELS = { "Extreme Fear": "极度恐惧", "Fear": "恐惧", "Neutral": "中性", "Greed": "贪婪", "Extreme Greed": "极度贪婪" };
+const FNG_LABELS = { "Extreme Fear": "极度恐惧", Fear: "恐惧", Neutral: "中性", Greed: "贪婪", "Extreme Greed": "极度贪婪" };
 
 function renderFng(rt) {
   if (!rt || rt.value == null) {
@@ -440,20 +652,19 @@ function renderFng(rt) {
     return;
   }
   setText("val-fng", String(rt.value));
-  setText("label-fng", FNG_LABELS[rt.classification] || rt.classification || "");
-  setAsof("asof-fng", rt.asof, false);
-  let state = "neutral";
-  if (rt.value < 25) state = "green";
-  else if (rt.value > 75) state = "orange";
-  setDot("dot-fng", state);
+  setText("label-fng", FNG_LABELS[rt.classification] || rt.classification || "—");
+  setAsof("asof-fng", rt.asof, rt.stale);
+  setDot("dot-fng", rt.value < 25 ? "green" : rt.value > 75 ? "orange" : "neutral");
 }
 
 function renderLeverage(rtFunding, rtOi) {
-  setText("val-funding", rtFunding?.value != null ? fmtPctSigned(rtFunding.value, 4) : "—");
-  setText("val-oi", rtOi?.value != null ? fmtBTC(rtOi.value) : "—");
-  const asof = rtFunding?.asof || rtOi?.asof;
-  setAsof("asof-leverage", asof, false);
-
+  const f = rtFunding?.value != null ? fmtPctSigned(rtFunding.value, 4) : "—";
+  const o = rtOi?.value != null ? fmtBTC(rtOi.value) : "—";
+  setText("val-funding", f);
+  setText("val-funding-2", f);
+  setText("val-oi", o);
+  setText("val-oi-2", o);
+  setAsof("asof-leverage", rtFunding?.asof || rtOi?.asof, !!(rtFunding?.stale || rtOi?.stale));
   let state = "neutral";
   if (rtFunding?.value != null) {
     if (rtFunding.value < 0) state = "green";
@@ -463,47 +674,46 @@ function renderLeverage(rtFunding, rtOi) {
 }
 
 /* ============================================================
- * LAYER 5 — 宏观
+ * 5 · 宏观
  * ============================================================ */
 function renderMacro(data) {
   const m = data?.macro || {};
   setText("val-real10y", m.real_10y?.value != null ? m.real_10y.value.toFixed(2) + "%" : "—");
   setText("val-nom10y", m.nominal_10y?.value != null ? m.nominal_10y.value.toFixed(2) + "%" : "—");
   setText("val-dxy", m.dxy?.value != null ? m.dxy.value.toFixed(2) : "—");
-  const asof = m.real_10y?.asof || m.nominal_10y?.asof;
-  const stale = !!(m.real_10y?.stale || m.nominal_10y?.stale || m.dxy?.stale);
-  setAsof("asof-rates", asof, stale);
-
+  setAsof("asof-rates", m.real_10y?.asof || m.nominal_10y?.asof, !!(m.real_10y?.stale || m.nominal_10y?.stale || m.dxy?.stale));
   setText("val-gold", m.gold?.value != null ? fmtUSD(m.gold.value) : "—");
   setText("val-btc-gold", m.gold?.extra?.btc_gold_ratio != null ? m.gold.extra.btc_gold_ratio.toFixed(1) + "x" : "—");
   setAsof("asof-gold", m.gold?.asof, m.gold?.stale);
 }
 
 /* ============================================================
- * top background strip
+ * 顶部
  * ============================================================ */
-function renderTopBar(data) {
-  setText("bg-price", data?.price?.value != null ? fmtUSD(data.price.value) : "—");
-  const dd = data?.price?.extra?.drawdown_from_ath;
+function renderTopBar(data, livePrice) {
+  const price = livePrice ?? data?.price?.value;
+  setText("bg-price", price != null ? fmtInt(price) : "—");
+  const ath = data?.price?.extra?.ath;
+  const dd = ath && livePrice ? livePrice / ath - 1 : data?.price?.extra?.drawdown_from_ath;
   setText("bg-drawdown", dd != null ? fmtPctSigned(dd, 1) : "—");
+  setText("price-date", livePrice ? "实时 · " + new Date().toLocaleString("zh-CN", { hour12: false }) : data?.price?.asof ? "截至 " + data.price.asof : "—");
   const s = data?.saylor_holdings;
-  const saylorEl = document.getElementById("bg-saylor");
-  if (saylorEl) {
-    saylorEl.textContent = s?.value != null ? fmtBTC(s.value) + (s.asof ? ` (${s.asof})` : "") : "暂无数据";
-    saylorEl.title = s?.extra?.avg_cost != null ? `平均成本约 ${fmtUSD(s.extra.avg_cost)}/BTC` : "";
+  const el = document.getElementById("bg-saylor");
+  if (el) {
+    el.textContent = s?.value != null ? fmtBTC(s.value) : "—";
+    el.title = s?.extra?.avg_cost != null ? `平均成本约 ${fmtUSD(s.extra.avg_cost)}/BTC（${s.asof}）` : "";
   }
 }
 
 /* ============================================================
- * client-side realtime fetches (A 类源), 兜底用 data.json.realtime_fallback
+ * 客户端实时取数，失败时用 data.json.realtime_fallback
  * ============================================================ */
 async function fetchFngLive(fallback) {
   try {
     const j = await fetchWithTimeout("https://api.alternative.me/fng/?limit=1");
     const d = j?.data?.[0];
     if (!d) throw new Error("empty");
-    const asof = new Date(Number(d.timestamp) * 1000).toISOString().slice(0, 10);
-    return { value: Number(d.value), classification: d.value_classification, asof, stale: false };
+    return { value: Number(d.value), classification: d.value_classification, asof: new Date(Number(d.timestamp) * 1000).toISOString().slice(0, 10), stale: false };
   } catch (e) {
     console.warn("F&G live fetch failed, using fallback", e);
     return fallback ? { ...fallback, stale: true } : null;
@@ -520,12 +730,14 @@ async function fetchFundingOiLive(fallbackFunding, fallbackOi) {
     return {
       funding: { value: Number(premium.lastFundingRate), asof: today, stale: false },
       oi: { value: Number(oi.openInterest), asof: today, stale: false },
+      mark: Number(premium.markPrice),
     };
   } catch (e) {
     console.warn("funding/OI live fetch failed, using fallback", e);
     return {
       funding: fallbackFunding ? { ...fallbackFunding, stale: true } : null,
       oi: fallbackOi ? { ...fallbackOi, stale: true } : null,
+      mark: null,
     };
   }
 }
@@ -533,14 +745,12 @@ async function fetchFundingOiLive(fallbackFunding, fallbackOi) {
 async function fetchDvolLive(fallback) {
   try {
     const nowMs = Date.now();
-    const startMs = nowMs - 2 * 24 * 3600 * 1000;
-    const url = `https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=BTC&start_timestamp=${startMs}&end_timestamp=${nowMs}&resolution=3600`;
+    const url = `https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=BTC&start_timestamp=${nowMs - 2 * DAY}&end_timestamp=${nowMs}&resolution=3600`;
     const j = await fetchWithTimeout(url);
     const rows = j?.result?.data;
     if (!rows || !rows.length) throw new Error("empty");
     const last = rows[rows.length - 1];
-    const asof = new Date(last[0]).toISOString().slice(0, 10);
-    return { value: Number(last[4]), asof, stale: false };
+    return { value: Number(last[4]), asof: new Date(last[0]).toISOString().slice(0, 10), stale: false };
   } catch (e) {
     console.warn("DVOL live fetch failed, using fallback", e);
     return fallback ? { ...fallback, stale: true } : null;
@@ -548,39 +758,47 @@ async function fetchDvolLive(fallback) {
 }
 
 /* ============================================================
- * boot
+ * 启动
  * ============================================================ */
-async function boot() {
-  const repoLink = document.getElementById("footer-repo-link");
-  if (repoLink) repoLink.href = GITHUB_REPO_URL;
+const STATE = { data: null, st: null, dvol: null };
 
-  const data = await loadDataJson();
-
-  renderTopBar(data || {});
-  renderMvrvZ(data || {});
-  renderCostBasis(data || {});
-  renderCostBasisHistory(data || {});
-  renderLthSthMvrv(data || {});
-  renderVolume(data || {});
-  renderEtf(data || {});
-  renderMacro(data || {});
-
-  if (data?.generated_at) {
-    const el = document.getElementById("footer-generated");
-    if (el) el.textContent = new Date(data.generated_at).toLocaleString("zh-CN", { hour12: false });
-  }
-
-  const rt = data?.realtime_fallback || {};
-
-  const [fng, fundingOi, dvol] = await Promise.all([
-    fetchFngLive(rt.fng),
-    fetchFundingOiLive(rt.funding_rate, rt.open_interest),
-    fetchDvolLive(rt.dvol),
-  ]);
-
-  renderFng(fng);
-  renderLeverage(fundingOi.funding, fundingOi.oi);
-  renderVol(data || {}, dvol);
+function renderCharts() {
+  const data = STATE.data || {};
+  renderMvrvZ(data);
+  renderCostBasisHistory(data);
+  renderLthSthMvrv(data);
+  renderVolume(data);
+  renderVol(data, STATE.dvol);
+  if (STATE.st) drawShortTermChart(STATE.st);
 }
 
+async function boot() {
+  const data = (STATE.data = await loadDataJson());
+  const d = data || {};
+  renderTopBar(d, null);
+  renderCostBasis(d);
+  renderEtf(d);
+  renderMacro(d);
+  renderCharts();
+  if (data?.generated_at) setText("footer-generated", new Date(data.generated_at).toLocaleString("zh-CN", { hour12: false }));
+
+  const rt = d.realtime_fallback || {};
+  const [fng, fundingOi, dvol] = await Promise.all([fetchFngLive(rt.fng), fetchFundingOiLive(rt.funding_rate, rt.open_interest), fetchDvolLive(rt.dvol)]);
+  STATE.dvol = dvol;
+  renderFng(fng);
+  renderLeverage(fundingOi.funding, fundingOi.oi);
+  renderVol(d, dvol);
+
+  try {
+    const oiLive = fundingOi.oi && !fundingOi.oi.stale ? fundingOi.oi.value : null;
+    STATE.st = await loadShortTerm(oiLive);
+    renderShortTerm(STATE.st);
+    if (STATE.st.livePrice) renderTopBar(d, STATE.st.livePrice);
+  } catch (e) {
+    shortTermFailed(e);
+  }
+}
+
+// 系统切换浅色 / 深色时重画图表
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", renderCharts);
 document.addEventListener("DOMContentLoaded", boot);
