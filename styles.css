@@ -27,6 +27,8 @@ h1{margin:0;font-size:15px;font-weight:600}
 .view b{color:var(--fg);margin-right:8px}
 
 h2.sect{margin:8px 0 0;font-size:14px;font-weight:600;border-bottom:1px solid var(--muted);padding:8px 0 4px;display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}
+.part{margin-top:20px;border-top:2px solid var(--fg);padding-top:10px;display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}
+.part h2{margin:0;font-size:16px;font-weight:600}
 .sec{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,26rem),1fr));gap:8px}
 .card{border:1px solid var(--line);border-radius:4px;padding:8px 12px;min-width:0}
 .card.wide{grid-column:1/-1}
@@ -42,6 +44,7 @@ h2.sect{margin:8px 0 0;font-size:14px;font-weight:600;border-bottom:1px solid va
 .kv{display:flex;flex-wrap:wrap;gap:4px 24px;margin:2px 0 6px}
 .kv>div{display:flex;flex-direction:column;min-width:0}
 .big{font-size:18px}
+.num .d{font-weight:400;margin-left:6px}
 
 .scroll{overflow-x:auto}
 table{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
@@ -59,6 +62,18 @@ tr.ratio td{color:var(--muted)}
 .st tr.risk td.name{font-weight:400;color:var(--muted)}
 .st td.res{white-space:nowrap;font-weight:600}
 .note b{color:var(--fg);font-weight:600}
+.st-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:10px}
+@media (max-width:640px){.st-grid{grid-template-columns:1fr}}
+.st-cell{min-width:0;border:1px solid var(--line);border-radius:4px;padding:8px 12px}
+.st-cell .cardhead{flex-wrap:wrap;margin-bottom:6px;padding-bottom:4px;border-bottom:1px solid var(--line)}
+.st-res{white-space:nowrap;font-size:13px;color:var(--muted)}
+.st-t{font-size:13px;font-weight:600}
+.st-kv{display:flex;flex-wrap:wrap;gap:2px 16px;margin:2px 0 8px}
+.st-kv>span{display:flex;align-items:baseline;gap:6px}
+.st-notes{margin-top:6px;font-size:12px;color:var(--muted);line-height:1.45}
+.st-why{margin:0 0 2px}
+.st-calc summary{cursor:pointer;width:max-content}
+.st-calc p{margin:2px 0 0}
 .twocol{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,24rem),1fr));gap:12px;margin-top:6px}
 
 /* 图表 */

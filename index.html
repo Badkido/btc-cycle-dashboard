@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>BTC 周期位置看板</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>₿</text></svg>">
-<link rel="stylesheet" href="styles.css?v=20261209">
+<link rel="stylesheet" href="styles.css?v=20261209b">
 </head>
 <body>
 <div id="app">
@@ -19,20 +19,27 @@
     <div class="tile"><span class="lab">未平仓量</span><span class="num" id="val-oi">—</span></div>
     <div class="tile"><span class="lab">Strategy 持仓</span><span class="num" id="bg-saylor">—</span></div>
   </div>
-  <p class="view"><b>短线状态</b><span id="st-view">加载中…</span></p>
-  <p class="view"><b>周期定位</b><span>12–18 个月尺度的相位判断，不是择时信号。估值 / 成本层说了算，其余几层用来确认或证伪。</span></p>
 
   <!-- ============ 短线结构 ============ -->
-  <h2 class="sect">短线结构<span class="d">几天到几周有效 · 不影响下面的周期判断</span></h2>
+  <div class="part"><h2>短线结构</h2><span class="d">几天到几周有效 · 不影响下面的周期判断</span></div>
   <section class="sec">
     <div class="card wide" id="st-card">
       <div class="cardhead"><h3>短线状态</h3><span class="status mid" id="st-status">—</span></div>
-      <p class="note">只回答一个问题：急跌之后的反弹，是被迫平仓推上来的，还是有真买盘。前三项都实现 = <b>企稳</b>；最后一项实现 = <b>转弱</b>；都不是 = <b>止跌，未企稳</b>。"超过"表示明显越过观察值。</p>
+      <p class="note">站上反弹高点、放量、现货主动买入三项都实现 = <b>企稳</b>；放量跌破支撑 = <b>转弱</b>；否则 = <b>止跌，未企稳</b>。反弹性质只作参考；"超过" = 明显越过观察值。</p>
       <p class="note" id="st-context"></p>
-      <div class="scroll"><table id="t-st" class="st"><thead><tr><th>指标</th><th>计算方式</th><th class="n">现在的值</th><th class="n">观察的值</th><th>结果</th><th>观察这个指标的意义</th></tr></thead><tbody></tbody></table></div>
+      
+      <div class="st-grid">
+        <div class="st-cell"><div class="cardhead"><span><span class="st-t">收盘价</span> <span class="d">近 30 日</span></span><span class="st-res" id="st-r-price">—</span></div><div class="st-kv" id="st-k-price"></div><div class="chart chart-md"><canvas id="st-c-price"></canvas></div><div class="legend" id="lg-st-price"></div><div class="st-notes" id="st-n-price"></div></div>
+        <div class="st-cell"><div class="cardhead"><span><span class="st-t">成交额倍数</span> <span class="d">近 30 日</span></span><span class="st-res" id="st-r-vol">—</span></div><div class="st-kv" id="st-k-vol"></div><div class="chart chart-md"><canvas id="st-c-vol"></canvas></div><div class="legend" id="lg-st-vol"></div><div class="st-notes" id="st-n-vol"></div></div>
+        <div class="st-cell"><div class="cardhead"><span><span class="st-t">现货主动买入占比</span> <span class="d">7 日滚动 · 近 30 日</span></span><span class="st-res" id="st-r-taker">—</span></div><div class="st-kv" id="st-k-taker"></div><div class="chart chart-md"><canvas id="st-c-taker"></canvas></div><div class="legend" id="lg-st-taker"></div><div class="st-notes" id="st-n-taker"></div></div>
+        <div class="st-cell"><div class="cardhead"><span><span class="st-t">价格 vs 未平仓量</span> <span class="d">近 3 日累计 · 4 小时</span></span><span class="st-res" id="st-r-oi">—</span></div><div class="st-kv" id="st-k-oi"></div><div class="chart chart-md"><canvas id="st-c-oi"></canvas></div><div class="legend" id="lg-st-oi"></div><div class="st-notes" id="st-n-oi"></div></div>
+      </div>
       <p class="d foot" id="st-asof">—</p>
     </div>
   </section>
+
+  <!-- ============ 周期指标分隔 ============ -->
+  <div class="part"><h2>周期指标</h2><span class="d">12–18 个月尺度 · 估值 / 成本、波动率、流动性、情绪 / 杠杆、宏观五层 · 和上面的短线结构分开看</span></div>
 
   <!-- ============ 1 · 估值 / 成本 ============ -->
   <h2 class="sect">估值 / 成本<span class="d">这层说了算</span></h2>
@@ -41,7 +48,7 @@
       <div class="cardhead"><h3>MVRV Z-Score</h3><span class="status mid" id="dot-mvrv-z">—</span></div>
       <p class="note">市值偏离全网链上平均成本多少个标准差（全历史累计标准差，不是滚动窗口）。历史大底都在 Z 跌破 0；顶部在 7 以上。</p>
       <div class="kv">
-        <div><span class="lab">Z 值</span><span class="big num" id="val-mvrv-z">—</span></div>
+        <div><span class="lab">Z 值</span><span class="num" id="val-mvrv-z">—</span></div>
         <div><span class="lab">MVRV 比率</span><span class="num" id="sub-mvrv-z">—</span></div>
       </div>
       <div class="chart chart-md"><canvas id="spark-mvrv-z"></canvas></div>
@@ -69,11 +76,11 @@
 
     <div class="card wide">
       <div class="cardhead"><h3>LTH-MVRV / STH-MVRV 收敛</h3><span class="status mid" id="dot-lth-sth">—</span></div>
-      <p class="note">两条 MVRV 的分子都是现价，天然近乎平行；看的是比值 = LTH-MVRV ÷ STH-MVRV，把价格约掉，只剩两类持有者成本之比。越接近 1 = 收口、换手完成、卖压枯竭；越往上 = 张口、分发未完。历次熊底在 0.8–0.9（2015 年 0.77、2019 年 0.88、2023 年初 0.87）；顶部一轮比一轮低（19.8、17.4、8.75、本轮 3.74），所以看底比看顶可靠。看方向，不看单日数字。</p>
+      <p class="note">看比值 = LTH-MVRV ÷ STH-MVRV，即长短期持有者的成本之比。越接近 1 = 收口、卖压枯竭；越高 = 分发未完。历次熊底在 0.8–0.9，顶部一轮比一轮低，所以只用来看底。看方向，不看单日数字。</p>
       <div class="kv">
         <div><span class="lab">LTH-MVRV（长期持有者）</span><span class="num" id="val-lth-mvrv">—</span></div>
         <div><span class="lab">STH-MVRV（短期持有者）</span><span class="num" id="val-sth-mvrv">—</span></div>
-        <div><span class="lab">比值（1 = 完全收口）</span><span class="big num" id="val-lth-sth-ratio">—</span></div>
+        <div><span class="lab">比值（1 = 完全收口）</span><span class="num" id="val-lth-sth-ratio">—</span></div>
       </div>
       <div class="chart chart-md"><canvas id="spark-lth-sth"></canvas></div>
       <div class="legend" id="legend-lth-sth"></div>
@@ -90,6 +97,7 @@
       <div class="kv">
         <div><span class="lab">已实现波动率（年化）</span><span class="num" id="val-realized-vol">—</span><span class="d" id="pct-realized-vol"></span></div>
         <div><span class="lab">隐含波动率 DVOL</span><span class="num" id="val-dvol">—</span><span class="d">Deribit 实时</span></div>
+        <div><span class="lab">观察值</span><span class="num">历史分位 &lt; 20%<span class="d">= 压缩，将变盘</span></span></div>
       </div>
       <div class="chart chart-sm"><canvas id="spark-realized-vol"></canvas></div>
       <p class="d foot"><span id="asof-vol">—</span> · 自算 / Deribit</p>
@@ -101,10 +109,11 @@
   <section class="sec">
     <div class="card">
       <div class="cardhead"><h3>现货成交量百分位</h3><span class="status mid" id="dot-volume">—</span></div>
-      <p class="note">今天的成交量在历史每日成交量里排第几。成交量枯竭到熊市水平 = 卖压耗尽的确认之一。</p>
+      <p class="note">最新一日成交量在近 2 年里排第几（只和近 2 年比，早年成交量太小，全历史比会天然偏高）。成交量枯竭到熊市水平 = 卖压耗尽的确认之一。</p>
       <div class="kv">
         <div><span class="lab">日成交量</span><span class="num" id="val-volume">—</span></div>
-        <div><span class="lab">历史分位</span><span class="num" id="caption-volume">—</span></div>
+        <div><span class="lab">近 2 年分位</span><span class="num" id="caption-volume">—</span></div>
+        <div><span class="lab">观察值</span><span class="num">&lt; 20%<span class="d">= 成交量枯竭</span></span></div>
       </div>
       <div class="bar"><div class="bar-fill" id="fill-volume"></div></div>
       <div class="chart chart-sm"><canvas id="spark-volume"></canvas></div>
@@ -187,6 +196,6 @@
 
 </div>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
-<script src="app.js?v=20261209"></script>
+<script src="app.js?v=20261209b"></script>
 </body>
 </html>

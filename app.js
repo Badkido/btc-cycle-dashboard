@@ -141,7 +141,7 @@ function drawSparkline(canvasId, history, formatValue = null) {
     type: "line",
     data: {
       labels: history.map((h) => h[0]),
-      datasets: [{ data: history.map((h) => h[1]), borderColor: t.fg, borderWidth: 1.25, pointRadius: 0, pointHoverRadius: 3, pointHoverBackgroundColor: t.fg, tension: 0.1 }],
+      datasets: [{ data: history.map((h) => h[1]), borderColor: t.fg, borderWidth: 1.25, pointRadius: 0, pointHoverRadius: 3, pointHoverBackgroundColor: t.fg, tension: 0.4, cubicInterpolationMode: "monotone" }],
     },
     options: {
       responsive: true,
@@ -180,7 +180,7 @@ function drawMultiLineChart(canvasId, labels, series, formatValue = null, tickFm
         borderDash: s.dashed ? [4, 3] : undefined,
         pointRadius: 0,
         pointHoverRadius: 3,
-        tension: 0.1,
+        tension: 0.4, cubicInterpolationMode: "monotone",
         spanGaps: true,
       })),
     },
@@ -210,6 +210,49 @@ function drawMultiLineChart(canvasId, labels, series, formatValue = null, tickFm
           grid: { color: logScale ? (ctx) => (isDecade(ctx.tick?.value) ? t.line : "transparent") : t.line },
           ticks: { color: t.muted, font: { family: t.mono, size: 10 }, autoSkip: false, callback: logScale ? decadeTick(tickFmt) : tickFmt },
         },
+      },
+    },
+  });
+  chartInstances.set(canvasId, chart);
+}
+
+// 短线趋势图：线性纵轴，显示日期，门槛用虚线
+function drawTrend(canvasId, labels, series, fmtY) {
+  destroyChart(canvasId);
+  const canvas = document.getElementById(canvasId);
+  if (!canvas || !window.Chart || !labels || labels.length < 2) return;
+  const t = theme();
+  const tick = { color: t.muted, font: { family: t.mono, size: 10 } };
+  const chart = new Chart(canvas, {
+    type: "line",
+    data: {
+      labels,
+      datasets: series.map((s) => ({
+        label: s.label,
+        data: s.data,
+        borderColor: s.color,
+        backgroundColor: s.color,
+        borderWidth: s.width || 1.25,
+        borderDash: s.dashed ? [4, 3] : undefined,
+        pointRadius: 0,
+        pointHoverRadius: s.dashed ? 0 : 3,
+        tension: 0.4,
+        cubicInterpolationMode: "monotone",
+        spanGaps: true,
+      })),
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      interaction: { intersect: false, mode: "index" },
+      plugins: {
+        legend: { display: false },
+        tooltip: tooltip(t, { callbacks: { label: (ctx) => `${ctx.dataset.label}: ${fmtY(ctx.parsed.y)}` } }),
+      },
+      scales: {
+        x: { grid: { display: false }, border: { color: t.line }, ticks: { ...tick, maxTicksLimit: 5, maxRotation: 0 } },
+        y: { position: "right", border: { display: false }, grid: { color: t.line }, ticks: { ...tick, maxTicksLimit: 5, callback: fmtY } },
       },
     },
   });
@@ -277,6 +320,7 @@ function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive) {
 
   // 反弹性质：近 3 日价格变化 × 未平仓量（BTC 计）变化
   let nature = null;
+  let oiTrend = null;
   if (oiHist?.length && h4Raw?.length) {
     const t0 = +oiHist[0].timestamp;
     const oi0 = +oiHist[0].sumOpenInterest;
@@ -298,6 +342,20 @@ function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive) {
     else if (pDn) [label, tone] = ["现货抛售", "down"];
     else [label, tone] = ["横盘", "mid"];
     nature = { label, tone, dp, doi, price: p1 };
+
+    const hh = (ts) => {
+      const d = new Date(ts);
+      return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:00`;
+    };
+    const pts = oiHist
+      .map((o) => {
+        const ts = +o.timestamp;
+        const k = h4.find((x) => x.t === ts);
+        return k ? { lab: hh(ts), p: k.o, oi: +o.sumOpenInterest } : null;
+      })
+      .filter(Boolean);
+    if (oiLive != null) pts.push({ lab: "现在", p: p1, oi: oi1 });
+    oiTrend = { labels: pts.map((x) => x.lab), price: pts.map((x) => x.p / p0 - 1), oi: pts.map((x) => x.oi / oi0 - 1) };
   }
 
   const cond = (ok, over) => (over ? 2 : ok ? 1 : 0); // 0 未实现 / 1 实现 / 2 超过
@@ -308,7 +366,7 @@ function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive) {
       cur: fmtInt(last.c),
       req: reboundHigh != null ? "> " + fmtInt(reboundHigh) : "—",
       res: reboundHigh == null ? 0 : cond(last.c > reboundHigh, last.c > reboundHigh * 1.03),
-      why: "站上反弹高点，说明买家愿意在更高价位接手，反弹结构被确认",
+      why: "买家愿意在更高价位接手，反弹结构被确认",
     },
     {
       name: "成交额倍数",
@@ -316,7 +374,7 @@ function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive) {
       cur: volX.toFixed(2) + " 倍",
       req: "≥ " + RULE.volX + " 倍",
       res: cond(volX >= RULE.volX, volX >= 2),
-      why: "突破要有量；缩量上涨说明没有新资金认可这个价位",
+      why: "突破要有量；缩量上涨 = 没有新资金认可这个价位",
     },
     {
       name: "现货主动买入占比",
@@ -324,7 +382,7 @@ function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive) {
       cur: fmtPct(taker7),
       req: "≥ " + RULE.taker * 100 + "%",
       res: cond(taker7 >= RULE.taker, taker7 >= 0.53),
-      why: "看现货买家是否主动追价；低于 50% 说明反弹不是现货买盘推动的",
+      why: "低于 50% = 现货买家没有主动追价，反弹不是现货推动",
     },
     {
       name: "反弹性质",
@@ -332,7 +390,7 @@ function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive) {
       cur: nature ? `${nature.label}（价 ${fmtPctSigned(nature.dp)} / 持仓 ${fmtPctSigned(nature.doi)}）` : "暂不可用",
       req: "价涨且持仓升",
       res: nature ? cond(nature.dp > RULE.flatPrice && nature.doi > RULE.flatOi, nature.dp > RULE.flatPrice && nature.doi > 0.05) : 0,
-      why: "空头平仓的买盘是一次性的，平完就没了；持仓上升才说明有新资金进场",
+      why: "空头平仓的买盘平完就没了；持仓上升才是新资金进场",
     },
   ];
   const weak = last.c < support && volX >= RULE.volX;
@@ -342,7 +400,7 @@ function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive) {
     cur: fmtInt(last.c),
     req: "< " + fmtInt(support) + " 且放量",
     res: cond(weak, weak && last.c < support * 0.97),
-    why: "放量跌破支撑说明卖压回来了，大概率回测近期低点",
+    why: "卖压回来了，大概率回测近期低点",
     risk: true,
   });
 
@@ -356,48 +414,120 @@ function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive) {
     state = { word: "止跌，未企稳", tone: "mid", why: "未满足：" + miss.join("、") };
   }
 
+  // 趋势：每天按同样口径重算
+  const median = (a) => {
+    const s = [...a].sort((x, y) => x - y);
+    return (s[(s.length - 1) >> 1] + s[s.length >> 1]) / 2;
+  };
+  const span = Math.max(0, Math.min(30, n - 31));
+  const idx = Array.from({ length: span }, (_, j) => n - span + j);
+  const trend = {
+    labels: idx.map((i) => fmtDate(D[i].t)),
+    close: idx.map((i) => D[i].c),
+    volX: idx.map((i) => D[i].qv / median(D.slice(i - 30, i).map((k) => k.qv))),
+    taker: idx.map((i) => {
+      const w = D.slice(i - 6, i + 1);
+      return w.reduce((s, k) => s + k.tb, 0) / w.reduce((s, k) => s + k.qv, 0);
+    }),
+    oi: oiTrend,
+  };
+
   const livePrice = h4Raw?.length ? +h4Raw[h4Raw.length - 1][4] : null;
-  return { D, last, volX, taker7, low, iL, preHigh, drop, reboundHigh, support, nature, rows, state, livePrice };
+  return { trend, D, last, volX, taker7, low, iL, preHigh, drop, reboundHigh, support, nature, rows, state, livePrice };
 }
 
 const RES_WORD = ["未实现", "实现", "超过"];
 
+function renderShortTermCharts(r) {
+  const tr = r.trend;
+  if (!tr) return;
+  const t = theme();
+  const flat = (v) => tr.labels.map(() => v);
+  const draw = (cid, lid, labels, series, fmt) => {
+    drawTrend(cid, labels, series, fmt);
+    legend(lid, series);
+  };
+
+  const sp = [{ label: "收盘价", data: tr.close, color: t.fg, width: 1.5 }];
+  if (r.reboundHigh != null) sp.push({ label: "反弹高点（企稳线）", data: flat(r.reboundHigh), color: t.ok, dashed: true });
+  sp.push({ label: "支撑（转弱线）", data: flat(r.support), color: t.bad, dashed: true });
+  draw("st-c-price", "lg-st-price", tr.labels, sp, (v) => fmtInt(v));
+
+  draw("st-c-vol", "lg-st-vol", tr.labels, [
+    { label: "成交额倍数", data: tr.volX, color: t.fg, width: 1.5 },
+    { label: "门槛 " + RULE.volX + " 倍", data: flat(RULE.volX), color: t.muted, dashed: true },
+  ], (v) => v.toFixed(1) + "倍");
+
+  draw("st-c-taker", "lg-st-taker", tr.labels, [
+    { label: "主动买入占比（7 日）", data: tr.taker, color: t.fg, width: 1.5 },
+    { label: "门槛 50%", data: flat(RULE.taker), color: t.muted, dashed: true },
+  ], (v) => fmtPct(v, 1));
+
+  if (tr.oi) {
+    draw("st-c-oi", "lg-st-oi", tr.oi.labels, [
+      { label: "价格", data: tr.oi.price, color: t.fg, width: 1.5 },
+      { label: "未平仓量（BTC）", data: tr.oi.oi, color: t.muted, width: 1.5 },
+    ], (v) => fmtPctSigned(v, 1));
+  }
+}
+
 function renderShortTerm(r) {
   setStatus("st-status", r.state.word, r.state.tone);
-  const v = document.getElementById("st-view");
-  v.textContent = "";
-  const s = document.createElement("span");
-  s.className = "status " + r.state.tone;
-  s.textContent = r.state.word;
-  v.appendChild(s);
-  v.appendChild(document.createTextNode(` — ${r.state.why}。`));
 
   setText(
     "st-context",
-    `这段急跌：起点 ${fmtInt(r.preHigh)} → 低点 ${fmtInt(r.low.l)}（${fmtDate(r.low.t)}），跌 ${fmtPct(r.drop, 0)}。最近收盘 ${fmtInt(r.last.c)}（${fmtDate(r.last.t)}）。`
+    `这段急跌：起点 ${fmtInt(r.preHigh)} → 低点 ${fmtInt(r.low.l)}（${fmtDate(r.low.t)}），跌 ${fmtPct(r.drop, 0)}。最近收盘 ${fmtInt(r.last.c)}（${fmtDate(r.last.t)}）。${r.state.why}。`
   );
 
-  const tb = document.querySelector("#t-st tbody");
-  tb.textContent = "";
-  r.rows.forEach((c) => {
-    const tr = document.createElement("tr");
-    if (c.risk) tr.className = "risk";
-    const cells = [
-      [c.name, "name"],
-      [c.calc, "txt"],
-      [c.cur, "n"],
-      [c.req, "n"],
-      [RES_WORD[c.res], "res " + (c.res ? (c.risk ? "down" : "up") : "mid")],
-      [c.why, "txt"],
-    ];
-    cells.forEach(([txt, cls]) => {
-      const td = document.createElement("td");
-      td.textContent = txt;
-      td.className = cls;
-      tr.appendChild(td);
+  // 每张趋势图：标题旁放结果，图下放计算方式和意义
+  const GROUPS = [["price", [0, 4]], ["vol", [1]], ["taker", [2]], ["oi", [3]]];
+  GROUPS.forEach(([id, idx]) => {
+    const head = document.getElementById("st-r-" + id);
+    const kv = document.getElementById("st-k-" + id);
+    const notes = document.getElementById("st-n-" + id);
+    if (!head || !kv || !notes) return;
+    head.textContent = "";
+    kv.textContent = "";
+    notes.textContent = "";
+    const multi = idx.length > 1;
+    const tag = (c) => (multi ? (c.risk ? "转弱" : "企稳") : "");
+    const pair = (k, v) => {
+      const d = document.createElement("span");
+      const l = document.createElement("span");
+      l.className = "lab";
+      l.textContent = k;
+      const n = document.createElement("span");
+      n.className = "num";
+      n.textContent = v;
+      d.append(l, n);
+      kv.appendChild(d);
+    };
+    pair("现在", r.rows[idx[0]].cur);
+    const det = document.createElement("details");
+    det.className = "st-calc";
+    const sum = document.createElement("summary");
+    sum.textContent = "计算方式";
+    det.appendChild(sum);
+    idx.forEach((i, j) => {
+      const c = r.rows[i];
+      if (j) head.appendChild(document.createTextNode(" · "));
+      const s = document.createElement("span");
+      s.className = "status " + (c.res ? (c.risk ? "down" : "up") : "mid");
+      s.textContent = (multi ? tag(c) + " " : "") + RES_WORD[c.res];
+      head.appendChild(s);
+      pair(multi ? tag(c) + "线" : "观察", c.req);
+      const p = document.createElement("p");
+      p.className = "st-why";
+      p.textContent = (multi ? tag(c) + "：" : "") + c.why;
+      notes.appendChild(p);
+      const q = document.createElement("p");
+      q.textContent = (multi ? c.name + "：" : "") + c.calc;
+      det.appendChild(q);
     });
-    tb.appendChild(tr);
+    notes.appendChild(det);
   });
+
+  renderShortTermCharts(r);
 
   const nowStr = new Date().toLocaleString("zh-CN", { hour12: false });
   setText("st-asof", `取数 ${nowStr} · Binance 现货日线 / 4 小时线、合约未平仓量 · 日线按 UTC 0 点（台北早上 8 点）收盘 · 浏览器实时计算`);
@@ -423,7 +553,7 @@ function shortTermFailed(e) {
   const p = document.createElement("p");
   p.className = "fail";
   p.textContent = "Binance 行情获取失败，刷新重试；若在受限地区，需要换网络。";
-  card.insertBefore(p, card.querySelector(".scroll"));
+  card.insertBefore(p, card.querySelector(".st-grid"));
 }
 
 /* ============================================================
@@ -557,12 +687,15 @@ function renderVolume(data) {
   const v = data?.volume;
   setText("val-volume", v?.value != null ? fmtUSDCompact(v.value) : "—");
   setAsof("asof-volume", v?.asof, v?.stale);
-  const pct = v?.extra?.percentile;
+  // 分位只和近 2 年比：早年成交额只有几十到几千美元，和全历史比读数天然偏高
+  const cutoff = v?.asof ? new Date(v.asof).getTime() - 730 * DAY : 0;
+  const recent = (v?.extra?.history || []).filter(([d]) => new Date(d).getTime() >= cutoff);
+  const pct = v?.value != null && recent.length >= 20 ? recent.filter(([, x]) => x < v.value).length / recent.length : null;
   const fill = document.getElementById("fill-volume");
   if (fill) fill.style.width = pct != null ? Math.round(pct * 100) + "%" : "0%";
   setText("caption-volume", pct != null ? `${Math.round(pct * 100)}%` : "—");
   setDot("dot-volume", pct != null && pct < 0.2 ? "green" : "neutral");
-  drawSparkline("spark-volume", v?.extra?.history || [], (val) => fmtUSDCompact(val));
+  drawSparkline("spark-volume", recent, (val) => fmtUSDCompact(val));
 }
 
 let tipEl = null;
@@ -732,6 +865,7 @@ function renderCharts() {
   renderLthSthMvrv(data);
   renderVolume(data);
   renderVol(data, STATE.dvol);
+  if (STATE.st) renderShortTermCharts(STATE.st);
 }
 
 async function boot() {
