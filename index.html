@@ -27,36 +27,9 @@
   <section class="sec">
     <div class="card wide" id="st-card">
       <div class="cardhead"><h3>短线状态</h3><span class="status mid" id="st-status">—</span></div>
-      <p class="note">只回答一个问题：急跌之后的反弹，是被迫平仓推上来的，还是有真买盘。按最近一根已收盘日线判断（UTC 0 点收盘，即台北时间早上 8 点），只用 Binance BTC/USDT。</p>
-
-      <div class="tiles inner">
-        <div class="tile"><span class="lab">现货主动买入（7 日）</span><span class="num" id="st-taker">—</span></div>
-        <div class="tile"><span class="lab">成交额倍数（昨日 / 30 日中位数）</span><span class="num" id="st-volx">—</span></div>
-        <div class="tile"><span class="lab">反弹性质（近 3 日）</span><span class="num" id="st-nature">—</span><span class="d" id="st-nature-sub"></span></div>
-      </div>
-      <div class="tiles inner">
-        <div class="tile"><span class="lab">近期低点</span><span class="num" id="st-low">—</span><span class="d" id="st-low-d"></span></div>
-        <div class="tile"><span class="lab">反弹高点</span><span class="num" id="st-high">—</span></div>
-        <div class="tile"><span class="lab">短线支撑</span><span class="num" id="st-sup">—</span></div>
-        <div class="tile"><span class="lab">最近收盘</span><span class="num" id="st-close">—</span><span class="d" id="st-close-d"></span></div>
-      </div>
-
-      <div class="twocol">
-        <div>
-          <div class="scroll"><table id="t-st"><thead><tr><th>判断条件</th><th class="n">当前</th><th class="n">要求</th><th>结果</th></tr></thead><tbody></tbody></table></div>
-          <ul class="limits rules">
-            <li><b>企稳</b>：前三条同时满足。</li>
-            <li><b>转弱</b>：第四条触发。</li>
-            <li><b>止跌，未企稳</b>：两者都不是。</li>
-            <li><b>仍在下跌</b>：近期低点出现在最近两根日线里。</li>
-            <li>反弹性质看价格和未平仓量（按 BTC 计）的同向或反向：价涨、持仓降 = 空头平仓，不可靠；价涨、持仓升 = 新资金进场，可靠。</li>
-          </ul>
-        </div>
-        <div>
-          <div class="chart chart-st"><canvas id="c-st"></canvas></div>
-          <div class="legend" id="legend-st"></div>
-        </div>
-      </div>
+      <p class="note">只回答一个问题：急跌之后的反弹，是被迫平仓推上来的，还是有真买盘。前三项都实现 = <b>企稳</b>；最后一项实现 = <b>转弱</b>；都不是 = <b>止跌，未企稳</b>。"超过"表示明显越过观察值。</p>
+      <p class="note" id="st-context"></p>
+      <div class="scroll"><table id="t-st" class="st"><thead><tr><th>指标</th><th>计算方式</th><th class="n">现在的值</th><th class="n">观察的值</th><th>结果</th><th>观察这个指标的意义</th></tr></thead><tbody></tbody></table></div>
       <p class="d foot" id="st-asof">—</p>
     </div>
   </section>

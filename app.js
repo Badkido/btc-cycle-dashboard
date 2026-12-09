@@ -300,144 +300,107 @@ function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive) {
     nature = { label, tone, dp, doi, price: p1 };
   }
 
-  const checks = [
-    { name: "收盘站上反弹高点", cur: fmtInt(last.c), req: reboundHigh != null ? "> " + fmtInt(reboundHigh) : "—", ok: reboundHigh != null && last.c > reboundHigh },
-    { name: "成交额放大", cur: volX.toFixed(2) + " 倍", req: "≥ " + RULE.volX + " 倍", ok: volX >= RULE.volX },
-    { name: "现货主动买入（7 日）", cur: fmtPct(taker7), req: "≥ " + RULE.taker * 100 + "%", ok: taker7 >= RULE.taker },
+  const cond = (ok, over) => (over ? 2 : ok ? 1 : 0); // 0 未实现 / 1 实现 / 2 超过
+  const rows = [
+    {
+      name: "收盘站上反弹高点",
+      calc: "最近一根已收盘日线的收盘价，对比低点之后的最高价（不含最近一天）",
+      cur: fmtInt(last.c),
+      req: reboundHigh != null ? "> " + fmtInt(reboundHigh) : "—",
+      res: reboundHigh == null ? 0 : cond(last.c > reboundHigh, last.c > reboundHigh * 1.03),
+      why: "站上反弹高点，说明买家愿意在更高价位接手，反弹结构被确认",
+    },
+    {
+      name: "成交额倍数",
+      calc: "昨日现货成交额 ÷ 前 30 日成交额中位数",
+      cur: volX.toFixed(2) + " 倍",
+      req: "≥ " + RULE.volX + " 倍",
+      res: cond(volX >= RULE.volX, volX >= 2),
+      why: "突破要有量；缩量上涨说明没有新资金认可这个价位",
+    },
+    {
+      name: "现货主动买入占比",
+      calc: "近 7 日现货主动买入成交额 ÷ 总成交额",
+      cur: fmtPct(taker7),
+      req: "≥ " + RULE.taker * 100 + "%",
+      res: cond(taker7 >= RULE.taker, taker7 >= 0.53),
+      why: "看现货买家是否主动追价；低于 50% 说明反弹不是现货买盘推动的",
+    },
+    {
+      name: "反弹性质",
+      calc: "近 3 日价格变化 vs 合约未平仓量（按 BTC 计）变化",
+      cur: nature ? `${nature.label}（价 ${fmtPctSigned(nature.dp)} / 持仓 ${fmtPctSigned(nature.doi)}）` : "暂不可用",
+      req: "价涨且持仓升",
+      res: nature ? cond(nature.dp > RULE.flatPrice && nature.doi > RULE.flatOi, nature.dp > RULE.flatPrice && nature.doi > 0.05) : 0,
+      why: "空头平仓的买盘是一次性的，平完就没了；持仓上升才说明有新资金进场",
+    },
   ];
   const weak = last.c < support && volX >= RULE.volX;
-  checks.push({ name: "转弱：放量跌破短线支撑", cur: fmtInt(last.c), req: "< " + fmtInt(support) + " 且放量", ok: weak, isRisk: true });
+  rows.push({
+    name: "转弱：放量跌破支撑",
+    calc: "收盘价对比前两根日线的最低点（不含低点当天），且成交额倍数 ≥ " + RULE.volX,
+    cur: fmtInt(last.c),
+    req: "< " + fmtInt(support) + " 且放量",
+    res: cond(weak, weak && last.c < support * 0.97),
+    why: "放量跌破支撑说明卖压回来了，大概率回测近期低点",
+    risk: true,
+  });
 
   let state;
   if (drop < RULE.minDrop) state = { word: "无急跌", tone: "mid", why: `近 30 日最大跌幅 ${fmtPct(drop, 0)}，不到 ${RULE.minDrop * 100}%，这组规则不适用` };
   else if (iL >= n - 2) state = { word: "仍在下跌", tone: "down", why: `近期低点 ${fmtInt(low.l)} 出现在最近两根日线里` };
-  else if (checks[0].ok && checks[1].ok && checks[2].ok) state = { word: "企稳", tone: "up", why: "放量站上反弹高点，现货主动买盘接手" };
+  else if (rows[0].res && rows[1].res && rows[2].res) state = { word: "企稳", tone: "up", why: "放量站上反弹高点，现货主动买盘接手" };
   else if (weak) state = { word: "转弱", tone: "down", why: `放量跌破短线支撑 ${fmtInt(support)}` };
   else {
-    const miss = checks.slice(0, 3).filter((c) => !c.ok).map((c) => c.name);
+    const miss = rows.slice(0, 3).filter((c) => !c.res).map((c) => c.name);
     state = { word: "止跌，未企稳", tone: "mid", why: "未满足：" + miss.join("、") };
   }
 
   const livePrice = h4Raw?.length ? +h4Raw[h4Raw.length - 1][4] : null;
-  return { D, last, volX, taker7, low, iL, preHigh, drop, reboundHigh, support, nature, checks, state, livePrice };
+  return { D, last, volX, taker7, low, iL, preHigh, drop, reboundHigh, support, nature, rows, state, livePrice };
 }
+
+const RES_WORD = ["未实现", "实现", "超过"];
 
 function renderShortTerm(r) {
   setStatus("st-status", r.state.word, r.state.tone);
-  const natureTxt = r.nature ? `；反弹性质：${r.nature.label}` : "";
   const v = document.getElementById("st-view");
   v.textContent = "";
   const s = document.createElement("span");
   s.className = "status " + r.state.tone;
   s.textContent = r.state.word;
   v.appendChild(s);
-  v.appendChild(document.createTextNode(` — ${r.state.why}${natureTxt}。`));
+  v.appendChild(document.createTextNode(` — ${r.state.why}。`));
 
-  setText("st-taker", fmtPct(r.taker7));
-  document.getElementById("st-taker").className = "num " + (r.taker7 >= RULE.taker ? "up" : "");
-  setText("st-volx", r.volX.toFixed(2) + " 倍");
-  if (r.nature) {
-    setText("st-nature", r.nature.label);
-    document.getElementById("st-nature").className = "num " + (r.nature.tone === "mid" ? "" : r.nature.tone);
-    setText("st-nature-sub", `价 ${fmtPctSigned(r.nature.dp)} / 持仓 ${fmtPctSigned(r.nature.doi)}`);
-  } else {
-    setText("st-nature", "暂不可用");
-  }
-  setText("st-low", fmtInt(r.low.l));
-  setText("st-low-d", fmtDate(r.low.t) + ` · 较起点 -${fmtPct(r.drop, 0)}`);
-  setText("st-high", r.reboundHigh != null ? fmtInt(r.reboundHigh) : "—");
-  setText("st-sup", fmtInt(r.support));
-  setText("st-close", fmtInt(r.last.c));
-  setText("st-close-d", fmtDate(r.last.t));
+  setText(
+    "st-context",
+    `这段急跌：起点 ${fmtInt(r.preHigh)} → 低点 ${fmtInt(r.low.l)}（${fmtDate(r.low.t)}），跌 ${fmtPct(r.drop, 0)}。最近收盘 ${fmtInt(r.last.c)}（${fmtDate(r.last.t)}）。`
+  );
 
   const tb = document.querySelector("#t-st tbody");
   tb.textContent = "";
-  r.checks.forEach((c) => {
+  r.rows.forEach((c) => {
     const tr = document.createElement("tr");
-    if (c.isRisk) tr.className = "ratio";
-    [c.name, c.cur, c.req].forEach((txt, i) => {
+    if (c.risk) tr.className = "risk";
+    const cells = [
+      [c.name, "name"],
+      [c.calc, "txt"],
+      [c.cur, "n"],
+      [c.req, "n"],
+      [RES_WORD[c.res], "res " + (c.res ? (c.risk ? "down" : "up") : "mid")],
+      [c.why, "txt"],
+    ];
+    cells.forEach(([txt, cls]) => {
       const td = document.createElement("td");
       td.textContent = txt;
-      if (i) td.className = "n";
+      td.className = cls;
       tr.appendChild(td);
     });
-    const td = document.createElement("td");
-    td.className = "status " + (c.isRisk ? (c.ok ? "down" : "mid") : c.ok ? "up" : "mid");
-    td.textContent = c.isRisk ? (c.ok ? "已触发" : "未触发") : c.ok ? "满足" : "未满足";
-    tr.appendChild(td);
     tb.appendChild(tr);
   });
 
   const nowStr = new Date().toLocaleString("zh-CN", { hour12: false });
-  setText("st-asof", `取数 ${nowStr} · Binance 现货日线 / 4 小时线、合约未平仓量 · 浏览器实时计算`);
-  drawShortTermChart(r);
-}
-
-function drawShortTermChart(r) {
-  const id = "c-st";
-  destroyChart(id);
-  const canvas = document.getElementById(id);
-  if (!canvas || !window.Chart) return;
-  const t = theme();
-  const D = r.D.slice(-30);
-  const labels = D.map((k) => fmtDate(k.t));
-  const flat = (v) => D.map(() => v);
-  const lines = [
-    { label: "收盘价", data: D.map((k) => k.c), color: t.fg, width: 1.5 },
-    { label: "反弹高点", data: r.reboundHigh != null ? flat(r.reboundHigh) : [], color: t.ok, dashed: true },
-    { label: "短线支撑", data: flat(r.support), color: t.muted, dashed: true },
-    { label: "近期低点", data: flat(r.low.l), color: t.bad, dashed: true },
-  ];
-  const chart = new Chart(canvas, {
-    data: {
-      labels,
-      datasets: [
-        ...lines.map((s) => ({
-          type: "line",
-          label: s.label,
-          data: s.data,
-          borderColor: s.color,
-          backgroundColor: s.color,
-          borderWidth: s.width || 1,
-          borderDash: s.dashed ? [4, 3] : undefined,
-          pointRadius: 0,
-          pointHoverRadius: s.dashed ? 0 : 3,
-          tension: 0.1,
-          yAxisID: "y",
-        })),
-        {
-          type: "bar",
-          label: "成交额",
-          data: D.map((k) => k.qv),
-          backgroundColor: alpha(t.muted, 0.3),
-          hoverBackgroundColor: alpha(t.muted, 0.6),
-          yAxisID: "v",
-          barPercentage: 0.9,
-          categoryPercentage: 1,
-        },
-      ],
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      animation: false,
-      interaction: { intersect: false, mode: "index" },
-      plugins: {
-        legend: { display: false },
-        tooltip: tooltip(t, {
-          filter: (item) => item.datasetIndex === 0 || item.datasetIndex === 4,
-          callbacks: { label: (ctx) => (ctx.datasetIndex === 4 ? `成交额: ${fmtUSDCompact(ctx.parsed.y)}` : `收盘: ${fmtInt(ctx.parsed.y)}`) },
-        }),
-      },
-      scales: {
-        x: { grid: { display: false }, border: { color: t.line }, ticks: { color: t.muted, font: { family: t.mono, size: 10 }, maxTicksLimit: 6, maxRotation: 0 } },
-        y: { stack: "st", stackWeight: 3, position: "right", border: { display: false }, grid: { color: t.line }, ticks: { color: t.muted, font: { family: t.mono, size: 10 }, maxTicksLimit: 5, callback: (v) => fmtInt(v) } },
-        v: { stack: "st", stackWeight: 1, offset: true, position: "right", beginAtZero: true, border: { display: false }, grid: { display: false }, ticks: { display: false } },
-      },
-    },
-  });
-  chartInstances.set(id, chart);
-  legend("legend-st", [...lines.filter((s) => s.data.length), { label: "成交额（柱）", color: alpha(t.muted, 0.6) }]);
+  setText("st-asof", `取数 ${nowStr} · Binance 现货日线 / 4 小时线、合约未平仓量 · 日线按 UTC 0 点（台北早上 8 点）收盘 · 浏览器实时计算`);
 }
 
 async function loadShortTerm(oiLive) {
@@ -460,7 +423,7 @@ function shortTermFailed(e) {
   const p = document.createElement("p");
   p.className = "fail";
   p.textContent = "Binance 行情获取失败，刷新重试；若在受限地区，需要换网络。";
-  card.insertBefore(p, card.querySelector(".tiles"));
+  card.insertBefore(p, card.querySelector(".scroll"));
 }
 
 /* ============================================================
@@ -769,7 +732,6 @@ function renderCharts() {
   renderLthSthMvrv(data);
   renderVolume(data);
   renderVol(data, STATE.dvol);
-  if (STATE.st) drawShortTermChart(STATE.st);
 }
 
 async function boot() {

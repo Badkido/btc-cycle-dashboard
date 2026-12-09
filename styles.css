@@ -54,6 +54,11 @@ tr.ratio td{color:var(--muted)}
 .limits b{color:var(--fg);font-weight:600}
 .fail{color:var(--bad);padding:8px 0;font-size:12px}
 
+.st td.txt{white-space:normal;min-width:14em;color:var(--muted)}
+.st td.name{white-space:nowrap;font-weight:600}
+.st tr.risk td.name{font-weight:400;color:var(--muted)}
+.st td.res{white-space:nowrap;font-weight:600}
+.note b{color:var(--fg);font-weight:600}
 .twocol{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,24rem),1fr));gap:12px;margin-top:6px}
 
 /* 图表 */
