@@ -290,7 +290,7 @@ const RULE = {
   flatOi: 0.015, // 持仓 3 日变化在 ±1.5% 内视为持平
 };
 
-function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive) {
+function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive, takerHist) {
   const now = Date.now();
   const all = dailyRaw.map(K);
   const D = all.filter((k) => k.ct < now); // 只用已收盘日线
@@ -331,17 +331,25 @@ function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive) {
     const p1 = h4[h4.length - 1].c;
     const dp = p1 / p0 - 1;
     const doi = oi1 / oi0 - 1;
+    // 同一窗口的主动买卖：现货看主动买入占比，合约看主动买卖比（主动买量 ÷ 主动卖量）
+    const w = h4.filter((k) => k.t >= t0);
+    const spotShare = w.length ? w.reduce((s, k) => s + k.tb, 0) / w.reduce((s, k) => s + k.qv, 0) : null;
+    const tw = (takerHist || []).filter((x) => +x.timestamp >= t0);
+    const futRatio = tw.length ? tw.reduce((s, x) => s + +x.buyVol, 0) / tw.reduce((s, x) => s + +x.sellVol, 0) : null;
+    const spotBuy = spotShare != null && spotShare >= RULE.taker;
+    const futBuy = futRatio != null && futRatio > 1;
     const pUp = dp > RULE.flatPrice, pDn = dp < -RULE.flatPrice;
     const oUp = doi > RULE.flatOi, oDn = doi < -RULE.flatOi;
     let label, tone;
     if (pUp && oDn) [label, tone] = ["空头平仓", "mid"];
     else if (pUp && oUp) [label, tone] = ["新资金进场", "up"];
-    else if (pUp) [label, tone] = ["现货推动", "up"];
+    // 持仓持平时，看是哪边在主动买：现货占比 ≥ 50% 才算现货推动
+    else if (pUp) [label, tone] = spotBuy ? ["现货推动", "up"] : futBuy ? ["合约换手", "mid"] : ["持仓持平", "mid"];
     else if (pDn && oUp) [label, tone] = ["新开空单", "down"];
     else if (pDn && oDn) [label, tone] = ["多头离场", "down"];
-    else if (pDn) [label, tone] = ["现货抛售", "down"];
+    else if (pDn) [label, tone] = !spotBuy && spotShare != null ? ["现货抛售", "down"] : futRatio != null && !futBuy ? ["合约抛售", "down"] : ["持仓持平", "mid"];
     else [label, tone] = ["横盘", "mid"];
-    nature = { label, tone, dp, doi, price: p1 };
+    nature = { label, tone, dp, doi, price: p1, spotShare, futRatio };
 
     const hh = (ts) => {
       const d = new Date(ts);
@@ -386,11 +394,14 @@ function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive) {
     },
     {
       name: "反弹性质",
-      calc: "近 3 日价格变化 vs 合约未平仓量（按 BTC 计）变化",
+      calc: "近 3 日价格变化 vs 合约未平仓量（按 BTC 计）变化。持仓变化在 ±1.5% 以内算持平，这时再看同一窗口的主动买卖：现货主动买入占比 ≥ 50% = 现货推动；否则合约主动买卖比 > 1 = 合约换手（有人新开多、有人平空，没有新增杠杆）",
       cur: nature ? `${nature.label}（价 ${fmtPctSigned(nature.dp)} / 持仓 ${fmtPctSigned(nature.doi)}）` : "暂不可用",
       req: "价涨且持仓升",
       res: nature ? cond(nature.dp > RULE.flatPrice && nature.doi > RULE.flatOi, nature.dp > RULE.flatPrice && nature.doi > 0.05) : 0,
       why: "空头平仓的买盘平完就没了；持仓上升才是新资金进场",
+      extra: nature && (nature.spotShare != null || nature.futRatio != null)
+        ? `主动买卖（同一 3 日窗口）：现货主动买入 ${nature.spotShare != null ? fmtPct(nature.spotShare) : "—"}，合约主动买卖比 ${nature.futRatio != null ? nature.futRatio.toFixed(2) : "—"}。用来分清持仓持平时，是现货还是合约在推价格`
+        : null,
     },
   ];
   const weak = last.c < support && volX >= RULE.volX;
@@ -520,6 +531,12 @@ function renderShortTerm(r) {
       p.className = "st-why";
       p.textContent = (multi ? tag(c) + "：" : "") + c.why;
       notes.appendChild(p);
+      if (c.extra) {
+        const x = document.createElement("p");
+        x.className = "st-why";
+        x.textContent = c.extra;
+        notes.appendChild(x);
+      }
       const q = document.createElement("p");
       q.textContent = (multi ? c.name + "：" : "") + c.calc;
       det.appendChild(q);
@@ -530,19 +547,23 @@ function renderShortTerm(r) {
   renderShortTermCharts(r);
 
   const nowStr = new Date().toLocaleString("zh-CN", { hour12: false });
-  setText("st-asof", `取数 ${nowStr} · Binance 现货日线 / 4 小时线、合约未平仓量 · 日线按 UTC 0 点（台北早上 8 点）收盘 · 浏览器实时计算`);
+  setText("st-asof", `取数 ${nowStr} · Binance 现货日线 / 4 小时线、合约未平仓量和主动买卖比 · 日线按 UTC 0 点（台北早上 8 点）收盘 · 浏览器实时计算`);
 }
 
 async function loadShortTerm(oiLive) {
-  const [daily, h4, oiHist] = await Promise.all([
+  const [daily, h4, oiHist, takerHist] = await Promise.all([
     fetchSpot("/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=60"),
     fetchSpot("/api/v3/klines?symbol=BTCUSDT&interval=4h&limit=20"),
     fetchWithTimeout("https://fapi.binance.com/futures/data/openInterestHist?symbol=BTCUSDT&period=4h&limit=19").catch((e) => {
       console.warn("OI history failed", e);
       return null;
     }),
+    fetchWithTimeout("https://fapi.binance.com/futures/data/takerlongshortRatio?symbol=BTCUSDT&period=4h&limit=19").catch((e) => {
+      console.warn("taker ratio failed", e);
+      return null;
+    }),
   ]);
-  return shortTermCompute(daily, h4, oiHist, oiLive);
+  return shortTermCompute(daily, h4, oiHist, oiLive, takerHist);
 }
 
 function shortTermFailed(e) {
