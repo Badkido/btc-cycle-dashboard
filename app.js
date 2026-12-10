@@ -287,8 +287,14 @@ const RULE = {
   volX: 1.5, // 成交额倍数门槛
   taker: 0.5, // 现货主动买入占比门槛
   takerDays: 3, // 现货主动买入占比的窗口：急跌后用 7 日会被崩盘日的巨量主导，所以用 3 日
-  flatPrice: 0.01, // 价格 3 日变化在 ±1% 内视为横盘
-  flatOi: 0.015, // 持仓 3 日变化在 ±1.5% 内视为持平
+  flatPrice: 0.01, // 价格变化在 ±1% 内视为横盘
+  // 价格 vs 未平仓量：拆成两个问题
+  // ① 反弹来源：从近期低点比到现在。窗口按天数算不行：3 日太短，标签约 14 小时翻一次；7 日会把崩盘装进来
+  srcFlatOi: 0.03, // 自低点以来持仓变化在 ±3% 内视为持平（窗口长，正常波动比 3 日大）
+  // ② 合约新开仓：和"低点之后持仓的最低点"比，不和崩盘比——低点时的持仓里有崩盘期间新开的空单，和它比要先填平这批空单
+  newOi: 0.03, // 持仓比低点后最低点高 ≥ 3%
+  newOiOver: 0.06, // ≥ 6% 算"超过"
+  newHold: 6, // 且最近 6 根 4 小时线（1 天）都满足，避免一根线的波动就改判
 };
 
 function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive, takerHist) {
@@ -319,51 +325,87 @@ function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive, takerHist) {
   const supWin = D.slice(Math.max(iL + 1, n - 3), n - 1); // 前两根日线（不含低点当天）
   const support = supWin.length ? Math.min(...supWin.map((k) => k.l)) : low.l;
 
-  // 反弹性质：近 3 日价格变化 × 未平仓量（BTC 计）变化
+  // 价格 vs 未平仓量（持仓按 BTC 计）。起点 = 近期低点所在的 4 小时线
   let nature = null;
   let oiTrend = null;
   if (oiHist?.length && h4Raw?.length) {
-    const t0 = +oiHist[0].timestamp;
-    const oi0 = +oiHist[0].sumOpenInterest;
-    const oi1 = oiLive ?? +oiHist[oiHist.length - 1].sumOpenInterest;
     const h4 = h4Raw.map(K);
-    const k0 = h4.find((k) => k.t >= t0) || h4[0];
-    const p0 = k0.o;
-    const p1 = h4[h4.length - 1].c;
-    const dp = p1 / p0 - 1;
-    const doi = oi1 / oi0 - 1;
-    // 现货主动买入占比直接用上面那一格的 3 日数字，两处口径一致；合约看主动买卖比（主动买量 ÷ 主动卖量）
-    const spotShare = taker3;
-    const tw = (takerHist || []).filter((x) => +x.timestamp >= t0);
-    const futRatio = tw.length ? tw.reduce((s, x) => s + +x.buyVol, 0) / tw.reduce((s, x) => s + +x.sellVol, 0) : null;
-    const spotBuy = spotShare != null && spotShare >= RULE.taker;
-    const futBuy = futRatio != null && futRatio > 1;
-    const pUp = dp > RULE.flatPrice, pDn = dp < -RULE.flatPrice;
-    const oUp = doi > RULE.flatOi, oDn = doi < -RULE.flatOi;
-    let label, tone;
-    if (pUp && oDn) [label, tone] = ["空头平仓", "mid"];
-    else if (pUp && oUp) [label, tone] = ["新资金进场", "up"];
-    // 持仓持平时，看是哪边在主动买：现货占比 ≥ 50% 才算现货推动
-    else if (pUp) [label, tone] = spotBuy ? ["现货推动", "up"] : futBuy ? ["合约换手", "mid"] : ["持仓持平", "mid"];
-    else if (pDn && oUp) [label, tone] = ["新开空单", "down"];
-    else if (pDn && oDn) [label, tone] = ["多头离场", "down"];
-    else if (pDn) [label, tone] = !spotBuy && spotShare != null ? ["现货抛售", "down"] : futRatio != null && !futBuy ? ["合约抛售", "down"] : ["持仓持平", "mid"];
-    else [label, tone] = ["横盘", "mid"];
-    nature = { label, tone, dp, doi, price: p1, spotShare, futRatio };
-
+    const md = (ts) => {
+      const d = new Date(ts);
+      return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, "0")}`;
+    };
     const hh = (ts) => {
       const d = new Date(ts);
       return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:00`;
     };
-    const pts = oiHist
-      .map((o) => {
-        const ts = +o.timestamp;
-        const k = h4.find((x) => x.t === ts);
-        return k ? { lab: hh(ts), p: k.o, oi: +o.sumOpenInterest } : null;
-      })
-      .filter(Boolean);
-    if (oiLive != null) pts.push({ lab: "现在", p: p1, oi: oi1 });
-    oiTrend = { labels: pts.map((x) => x.lab), price: pts.map((x) => x.p / p0 - 1), oi: pts.map((x) => x.oi / oi0 - 1) };
+    const p1 = h4[h4.length - 1].c;
+    if (iL >= n - 2) {
+      nature = { label: "低点刚出现", tone: "mid", lines: [], res: 0, title: "低点刚出现 · 4 小时" };
+    } else {
+      // 低点所在日线里，最低价出现在哪根 4 小时线
+      const inLow = h4.filter((k) => k.t >= low.t && k.t < low.ct);
+      const lo4 = inLow.length ? inLow.reduce((a, k) => (k.l < a.l ? k : a)) : h4[0];
+      // 持仓历史最多保留 30 天；低点更早时，从能取到的第一个点开始
+      const hist = oiHist.map((o) => ({ t: +o.timestamp, oi: +o.sumOpenInterest }));
+      const start = hist.find((o) => o.t >= lo4.t) || hist[0];
+      const clamped = start.t > lo4.t;
+      const pts = hist
+        .filter((o) => o.t >= start.t)
+        .map((o) => {
+          const k = h4.find((x) => x.t === o.t);
+          return k ? { t: o.t, lab: hh(o.t), p: k.o, oi: o.oi } : null;
+        })
+        .filter(Boolean);
+      const oiLow = start.oi;
+      const oi1 = oiLive ?? pts[pts.length - 1].oi;
+      pts.push({ t: now, lab: "现在", p: p1, oi: oi1 });
+
+      // ① 反弹来源：价格自低点涨了多少，持仓自低点变了多少
+      const dp = p1 / low.l - 1;
+      const doi = oi1 / oiLow - 1;
+      const spotBuy = taker3 >= RULE.taker;
+      const tw = (takerHist || []).filter((x) => +x.timestamp >= start.t);
+      const futRatio = tw.length ? tw.reduce((s, x) => s + +x.buyVol, 0) / tw.reduce((s, x) => s + +x.sellVol, 0) : null;
+      const pUp = dp > RULE.flatPrice;
+      const oUp = doi > RULE.srcFlatOi, oDn = doi < -RULE.srcFlatOi;
+      let src;
+      if (pUp && oDn) src = "空头平仓";
+      else if (pUp && oUp) src = "合约新开仓";
+      else if (pUp) src = spotBuy ? "现货推动" : futRatio != null && futRatio > 1 ? "合约换手" : "持仓持平";
+      else src = "横盘";
+
+      // ② 合约新开仓：和低点之后持仓的最低点比（只代表合约，不代表现货；现货看"现货主动买入占比"那一格）
+      let iT = 0;
+      pts.forEach((x, i) => {
+        if (x.oi < pts[iT].oi) iT = i;
+      });
+      const tr = pts[iT];
+      const ok = (x) => x.oi / tr.oi - 1 >= RULE.newOi && x.p >= tr.p;
+      const after = pts.slice(iT + 1);
+      const recent = after.slice(-RULE.newHold);
+      const held = recent.length >= RULE.newHold && recent.every(ok);
+      const dT = oi1 / tr.oi - 1;
+      let fresh;
+      if (held) fresh = "进场";
+      else if (ok({ oi: oi1, p: p1 })) fresh = "待确认";
+      else fresh = "还没有";
+
+      nature = {
+        label: fresh,
+        title: `自低点（${md(low.t)}）以来 · 4 小时`,
+        res: held ? (dT >= RULE.newOiOver ? 2 : 1) : 0,
+        lines: [
+          ["反弹来源", src, `价格 ${fmtPctSigned(dp, 0)}，持仓 ${fmtPctSigned(doi, 0)}${clamped ? "（持仓从 " + md(start.t) + " 算起）" : ""}`],
+          ["合约新开仓", fresh, `持仓从最低点回升 ${fmtPctSigned(dT)}，需 ≥ ${RULE.newOi * 100}%`],
+        ],
+      };
+      oiTrend = {
+        labels: pts.map((x) => x.lab),
+        price: pts.map((x) => x.p / low.l - 1),
+        oi: pts.map((x) => x.oi / oiLow - 1),
+        newLine: (tr.oi * (1 + RULE.newOi)) / oiLow - 1,
+      };
+    }
   }
 
   const cond = (ok, over) => (over ? 2 : ok ? 1 : 0); // 0 未实现 / 1 实现 / 2 超过
@@ -394,18 +436,14 @@ function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive, takerHist) {
     },
     {
       name: "反弹性质",
-      calc: "近 3 日价格和未平仓量（按 BTC 计）的变化。持仓变化在 ±1.5% 内算持平，再看主动买卖：现货主动买入占比（左边那一格的 3 日数字）≥ 50% = 现货推动；否则合约主动买卖比 > 1 = 合约换手",
+      calc: "反弹来源：价格自近期低点的涨幅 × 未平仓量（按 BTC 计）自低点所在 4 小时线的变化；持仓变化在 ±3% 内算持平，再看主动买卖（现货主动买入占比用左边那一格的 3 日数字）。合约新开仓：未平仓量和低点之后持仓的最低点比，不和崩盘时比——低点时的持仓里有崩盘期间新开的空单。持仓高出 ≥ 3%、价格不低于那时，并且连续 1 天（6 根 4 小时线）都满足，才算合约新开仓进场；它只代表合约，现货看“现货主动买入占比”",
       cur: nature ? nature.label : "暂不可用",
-      pairs: nature
-        ? [
-            ["价格", fmtPctSigned(nature.dp) + (Math.abs(nature.dp) <= RULE.flatPrice ? "（视为横盘）" : "")],
-            ["持仓", fmtPctSigned(nature.doi) + (Math.abs(nature.doi) <= RULE.flatOi ? "（视为持平）" : "")],
-            ["合约主动买卖比", nature.futRatio != null ? nature.futRatio.toFixed(2) : "—"],
-          ]
-        : [],
-      req: "价涨且持仓升",
-      res: nature ? cond(nature.dp > RULE.flatPrice && nature.doi > RULE.flatOi, nature.dp > RULE.flatPrice && nature.doi > 0.05) : 0,
-      why: "持仓升 = 新资金进场；持仓降 = 空头平仓，平完就没了",
+      lines: nature ? nature.lines : [],
+      title: nature ? nature.title : null,
+      req: "持仓比低点后最低点高 ≥ 3%、价格不跌，维持 1 天",
+      hideReq: true, // 条件已经写在"合约新开仓"那一行，不再单列
+      res: nature ? nature.res : 0,
+      why: "持仓升且价格不跌 = 有人新开多单；持仓降 = 空头平仓，平完就没了",
     },
   ];
   const weak = last.c < support && volX >= RULE.volX;
@@ -482,6 +520,7 @@ function renderShortTermCharts(r) {
     draw("st-c-oi", "lg-st-oi", tr.oi.labels, [
       { label: "价格", data: tr.oi.price, color: t.fg, width: 1.5 },
       { label: "未平仓量（BTC）", data: tr.oi.oi, color: t.muted, width: 1.5 },
+      { label: "合约新开仓线（持仓低点 +3%）", data: tr.oi.labels.map(() => tr.oi.newLine), color: t.ok, dashed: true },
     ], (v) => fmtPctSigned(v, 1));
   }
 }
@@ -517,8 +556,23 @@ function renderShortTerm(r) {
       d.append(l, n);
       kv.appendChild(d);
     };
-    pair("现在", r.rows[idx[0]].cur);
-    (r.rows[idx[0]].pairs || []).forEach(([k, v]) => pair(k, v));
+    const row0 = r.rows[idx[0]];
+    if (row0.lines && row0.lines.length) {
+      // 两个问题各占一行：标签 + 结论 + 依据
+      row0.lines.forEach(([k, v, d]) => {
+        pair(k, v);
+        const last = kv.lastChild;
+        last.classList.add("st-line");
+        const dd = document.createElement("span");
+        dd.className = "d";
+        dd.textContent = d;
+        last.querySelector(".num").appendChild(dd);
+      });
+    } else {
+      pair("现在", row0.cur);
+      (row0.pairs || []).forEach(([k, v]) => pair(k, v));
+    }
+    if (row0.title) setText("st-d-" + id, row0.title);
     const det = document.createElement("details");
     det.className = "st-calc";
     const sum = document.createElement("summary");
@@ -532,7 +586,7 @@ function renderShortTerm(r) {
       s.textContent = (multi ? tag(c) + " " : "") + RES_WORD[c.res];
       head.appendChild(s);
       // 这一行是"达到什么条件才算实现"，不是当前状态；叫"观察"会被读成现状，和上面的数字对不上
-      pair(multi ? tag(c) + "线" : "实现条件", c.req);
+      if (!c.hideReq) pair(multi ? tag(c) + "线" : "实现条件", c.req);
       const p = document.createElement("p");
       p.className = "st-why";
       p.textContent = (multi ? tag(c) + "：" : "") + c.why;
@@ -554,12 +608,12 @@ function renderShortTerm(r) {
 async function loadShortTerm(oiLive) {
   const [daily, h4, oiHist, takerHist] = await Promise.all([
     fetchSpot("/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=60"),
-    fetchSpot("/api/v3/klines?symbol=BTCUSDT&interval=4h&limit=20"),
-    fetchWithTimeout("https://fapi.binance.com/futures/data/openInterestHist?symbol=BTCUSDT&period=4h&limit=19").catch((e) => {
+    fetchSpot("/api/v3/klines?symbol=BTCUSDT&interval=4h&limit=200"),
+    fetchWithTimeout("https://fapi.binance.com/futures/data/openInterestHist?symbol=BTCUSDT&period=4h&limit=180").catch((e) => {
       console.warn("OI history failed", e);
       return null;
     }),
-    fetchWithTimeout("https://fapi.binance.com/futures/data/takerlongshortRatio?symbol=BTCUSDT&period=4h&limit=19").catch((e) => {
+    fetchWithTimeout("https://fapi.binance.com/futures/data/takerlongshortRatio?symbol=BTCUSDT&period=4h&limit=180").catch((e) => {
       console.warn("taker ratio failed", e);
       return null;
     }),

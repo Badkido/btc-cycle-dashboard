@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>BTC 周期位置看板</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>₿</text></svg>">
-<link rel="stylesheet" href="styles.css?v=20261210d">
+<link rel="stylesheet" href="styles.css?v=20261210e">
 </head>
 <body>
 <div id="app">
@@ -32,7 +32,7 @@
         <div class="st-cell"><div class="cardhead"><span><span class="st-t">收盘价</span> <span class="d">近 30 日</span></span><span class="st-res" id="st-r-price">—</span></div><div class="st-kv" id="st-k-price"></div><div class="chart chart-md"><canvas id="st-c-price"></canvas></div><div class="legend" id="lg-st-price"></div><div class="st-notes" id="st-n-price"></div></div>
         <div class="st-cell"><div class="cardhead"><span><span class="st-t">成交额倍数</span> <span class="d">近 30 日</span></span><span class="st-res" id="st-r-vol">—</span></div><div class="st-kv" id="st-k-vol"></div><div class="chart chart-md"><canvas id="st-c-vol"></canvas></div><div class="legend" id="lg-st-vol"></div><div class="st-notes" id="st-n-vol"></div></div>
         <div class="st-cell"><div class="cardhead"><span><span class="st-t">现货主动买入占比</span> <span class="d">3 日滚动 · 近 30 日</span></span><span class="st-res" id="st-r-taker">—</span></div><div class="st-kv" id="st-k-taker"></div><div class="chart chart-md"><canvas id="st-c-taker"></canvas></div><div class="legend" id="lg-st-taker"></div><div class="st-notes" id="st-n-taker"></div></div>
-        <div class="st-cell"><div class="cardhead"><span><span class="st-t">价格 vs 未平仓量</span> <span class="d">近 3 日累计 · 4 小时</span></span><span class="st-res" id="st-r-oi">—</span></div><div class="st-kv" id="st-k-oi"></div><div class="chart chart-md"><canvas id="st-c-oi"></canvas></div><div class="legend" id="lg-st-oi"></div><div class="st-notes" id="st-n-oi"></div></div>
+        <div class="st-cell"><div class="cardhead"><span><span class="st-t">价格 vs 未平仓量</span> <span class="d" id="st-d-oi">自低点以来 · 4 小时</span></span><span class="st-res" id="st-r-oi">—</span></div><div class="st-kv" id="st-k-oi"></div><div class="chart chart-md"><canvas id="st-c-oi"></canvas></div><div class="legend" id="lg-st-oi"></div><div class="st-notes" id="st-n-oi"></div></div>
       </div>
       <p class="d foot" id="st-asof">—</p>
     </div>
@@ -196,6 +196,6 @@
 
 </div>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
-<script src="app.js?v=20261210d"></script>
+<script src="app.js?v=20261210e"></script>
 </body>
 </html>

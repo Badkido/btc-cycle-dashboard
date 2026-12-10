@@ -70,6 +70,7 @@ tr.ratio td{color:var(--muted)}
 .st-t{font-size:13px;font-weight:600}
 .st-kv{display:flex;flex-wrap:wrap;gap:2px 16px;margin:2px 0 8px}
 .st-kv>span{display:flex;align-items:baseline;gap:6px}
+.st-kv>span.st-line{flex-basis:100%}
 .st-notes{margin-top:6px;font-size:12px;color:var(--muted);line-height:1.45}
 .st-why{margin:0 0 2px}
 .st-calc summary{cursor:pointer;width:max-content}
