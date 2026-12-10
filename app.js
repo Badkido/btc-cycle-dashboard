@@ -394,14 +394,19 @@ function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive, takerHist) {
     },
     {
       name: "反弹性质",
-      calc: "近 3 日价格变化 vs 合约未平仓量（按 BTC 计）变化。持仓变化在 ±1.5% 以内算持平，这时再看同一窗口的主动买卖：现货主动买入占比 ≥ 50% = 现货推动；否则合约主动买卖比 > 1 = 合约换手（有人新开多、有人平空，没有新增杠杆）",
-      cur: nature ? `${nature.label}（价 ${fmtPctSigned(nature.dp)} / 持仓 ${fmtPctSigned(nature.doi)}）` : "暂不可用",
+      calc: "近 3 日价格和未平仓量（按 BTC 计）的变化。持仓变化在 ±1.5% 内算持平，再看同期主动买卖：现货主动买入 ≥ 50% = 现货推动；合约主动买卖比 > 1 = 合约换手",
+      cur: nature ? nature.label : "暂不可用",
+      pairs: nature
+        ? [
+            ["价格", fmtPctSigned(nature.dp)],
+            ["持仓", fmtPctSigned(nature.doi)],
+            ["现货主动买入", nature.spotShare != null ? fmtPct(nature.spotShare) : "—"],
+            ["合约主动买卖比", nature.futRatio != null ? nature.futRatio.toFixed(2) : "—"],
+          ]
+        : [],
       req: "价涨且持仓升",
       res: nature ? cond(nature.dp > RULE.flatPrice && nature.doi > RULE.flatOi, nature.dp > RULE.flatPrice && nature.doi > 0.05) : 0,
-      why: "空头平仓的买盘平完就没了；持仓上升才是新资金进场",
-      extra: nature && (nature.spotShare != null || nature.futRatio != null)
-        ? `主动买卖（同一 3 日窗口）：现货主动买入 ${nature.spotShare != null ? fmtPct(nature.spotShare) : "—"}，合约主动买卖比 ${nature.futRatio != null ? nature.futRatio.toFixed(2) : "—"}。用来分清持仓持平时，是现货还是合约在推价格`
-        : null,
+      why: "持仓升 = 新资金进场；持仓降 = 空头平仓，平完就没了",
     },
   ];
   const weak = last.c < support && volX >= RULE.volX;
@@ -514,6 +519,7 @@ function renderShortTerm(r) {
       kv.appendChild(d);
     };
     pair("现在", r.rows[idx[0]].cur);
+    (r.rows[idx[0]].pairs || []).forEach(([k, v]) => pair(k, v));
     const det = document.createElement("details");
     det.className = "st-calc";
     const sum = document.createElement("summary");
@@ -531,12 +537,7 @@ function renderShortTerm(r) {
       p.className = "st-why";
       p.textContent = (multi ? tag(c) + "：" : "") + c.why;
       notes.appendChild(p);
-      if (c.extra) {
-        const x = document.createElement("p");
-        x.className = "st-why";
-        x.textContent = c.extra;
-        notes.appendChild(x);
-      }
+
       const q = document.createElement("p");
       q.textContent = (multi ? c.name + "：" : "") + c.calc;
       det.appendChild(q);
