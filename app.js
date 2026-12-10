@@ -398,8 +398,8 @@ function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive, takerHist) {
       cur: nature ? nature.label : "暂不可用",
       pairs: nature
         ? [
-            ["价格", fmtPctSigned(nature.dp)],
-            ["持仓", fmtPctSigned(nature.doi)],
+            ["价格", fmtPctSigned(nature.dp) + (Math.abs(nature.dp) <= RULE.flatPrice ? "（视为横盘）" : "")],
+            ["持仓", fmtPctSigned(nature.doi) + (Math.abs(nature.doi) <= RULE.flatOi ? "（视为持平）" : "")],
             ["合约主动买卖比", nature.futRatio != null ? nature.futRatio.toFixed(2) : "—"],
           ]
         : [],
@@ -531,7 +531,8 @@ function renderShortTerm(r) {
       s.className = "status " + (c.res ? (c.risk ? "down" : "up") : "mid");
       s.textContent = (multi ? tag(c) + " " : "") + RES_WORD[c.res];
       head.appendChild(s);
-      pair(multi ? tag(c) + "线" : "观察", c.req);
+      // 这一行是"达到什么条件才算实现"，不是当前状态；叫"观察"会被读成现状，和上面的数字对不上
+      pair(multi ? tag(c) + "线" : "实现条件", c.req);
       const p = document.createElement("p");
       p.className = "st-why";
       p.textContent = (multi ? tag(c) + "：" : "") + c.why;
