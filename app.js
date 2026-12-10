@@ -286,6 +286,7 @@ const RULE = {
   minDrop: 0.15, // 跌幅不到 15% 不算急跌，规则不适用
   volX: 1.5, // 成交额倍数门槛
   taker: 0.5, // 现货主动买入占比门槛
+  takerDays: 3, // 现货主动买入占比的窗口：急跌后用 7 日会被崩盘日的巨量主导，所以用 3 日
   flatPrice: 0.01, // 价格 3 日变化在 ±1% 内视为横盘
   flatOi: 0.015, // 持仓 3 日变化在 ±1.5% 内视为持平
 };
@@ -302,9 +303,9 @@ function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive, takerHist) {
   const med30 = (prev30[(prev30.length - 1) >> 1] + prev30[prev30.length >> 1]) / 2;
   const volX = last.qv / med30;
 
-  // 现货主动买入占比（7 日合计）
-  const w7 = D.slice(n - 7);
-  const taker7 = w7.reduce((s, k) => s + k.tb, 0) / w7.reduce((s, k) => s + k.qv, 0);
+  // 现货主动买入占比（近 3 根已收盘日线合计）
+  const wT = D.slice(n - RULE.takerDays);
+  const taker3 = wT.reduce((s, k) => s + k.tb, 0) / wT.reduce((s, k) => s + k.qv, 0);
 
   // 近期低点、下跌起点、反弹高点、短线支撑
   let iL = n - RULE.window;
@@ -331,9 +332,8 @@ function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive, takerHist) {
     const p1 = h4[h4.length - 1].c;
     const dp = p1 / p0 - 1;
     const doi = oi1 / oi0 - 1;
-    // 同一窗口的主动买卖：现货看主动买入占比，合约看主动买卖比（主动买量 ÷ 主动卖量）
-    const w = h4.filter((k) => k.t >= t0);
-    const spotShare = w.length ? w.reduce((s, k) => s + k.tb, 0) / w.reduce((s, k) => s + k.qv, 0) : null;
+    // 现货主动买入占比直接用上面那一格的 3 日数字，两处口径一致；合约看主动买卖比（主动买量 ÷ 主动卖量）
+    const spotShare = taker3;
     const tw = (takerHist || []).filter((x) => +x.timestamp >= t0);
     const futRatio = tw.length ? tw.reduce((s, x) => s + +x.buyVol, 0) / tw.reduce((s, x) => s + +x.sellVol, 0) : null;
     const spotBuy = spotShare != null && spotShare >= RULE.taker;
@@ -386,21 +386,20 @@ function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive, takerHist) {
     },
     {
       name: "现货主动买入占比",
-      calc: "近 7 日现货主动买入成交额 ÷ 总成交额",
-      cur: fmtPct(taker7),
+      calc: "近 3 根已收盘日线的现货主动买入成交额 ÷ 总成交额（急跌后不用 7 日，因为 7 日会被崩盘那几天的巨量主导）",
+      cur: fmtPct(taker3),
       req: "≥ " + RULE.taker * 100 + "%",
-      res: cond(taker7 >= RULE.taker, taker7 >= 0.53),
+      res: cond(taker3 >= RULE.taker, taker3 >= 0.53),
       why: "低于 50% = 现货买家没有主动追价，反弹不是现货推动",
     },
     {
       name: "反弹性质",
-      calc: "近 3 日价格和未平仓量（按 BTC 计）的变化。持仓变化在 ±1.5% 内算持平，再看同期主动买卖：现货主动买入 ≥ 50% = 现货推动；合约主动买卖比 > 1 = 合约换手",
+      calc: "近 3 日价格和未平仓量（按 BTC 计）的变化。持仓变化在 ±1.5% 内算持平，再看主动买卖：现货主动买入占比（左边那一格的 3 日数字）≥ 50% = 现货推动；否则合约主动买卖比 > 1 = 合约换手",
       cur: nature ? nature.label : "暂不可用",
       pairs: nature
         ? [
             ["价格", fmtPctSigned(nature.dp)],
             ["持仓", fmtPctSigned(nature.doi)],
-            ["现货主动买入", nature.spotShare != null ? fmtPct(nature.spotShare) : "—"],
             ["合约主动买卖比", nature.futRatio != null ? nature.futRatio.toFixed(2) : "—"],
           ]
         : [],
@@ -442,14 +441,14 @@ function shortTermCompute(dailyRaw, h4Raw, oiHist, oiLive, takerHist) {
     close: idx.map((i) => D[i].c),
     volX: idx.map((i) => D[i].qv / median(D.slice(i - 30, i).map((k) => k.qv))),
     taker: idx.map((i) => {
-      const w = D.slice(i - 6, i + 1);
+      const w = D.slice(i - RULE.takerDays + 1, i + 1);
       return w.reduce((s, k) => s + k.tb, 0) / w.reduce((s, k) => s + k.qv, 0);
     }),
     oi: oiTrend,
   };
 
   const livePrice = h4Raw?.length ? +h4Raw[h4Raw.length - 1][4] : null;
-  return { trend, D, last, volX, taker7, low, iL, preHigh, drop, reboundHigh, support, nature, rows, state, livePrice };
+  return { trend, D, last, volX, taker3, low, iL, preHigh, drop, reboundHigh, support, nature, rows, state, livePrice };
 }
 
 const RES_WORD = ["未实现", "实现", "超过"];
@@ -475,7 +474,7 @@ function renderShortTermCharts(r) {
   ], (v) => v.toFixed(1) + "倍");
 
   draw("st-c-taker", "lg-st-taker", tr.labels, [
-    { label: "主动买入占比（7 日）", data: tr.taker, color: t.fg, width: 1.5 },
+    { label: "主动买入占比（3 日）", data: tr.taker, color: t.fg, width: 1.5 },
     { label: "门槛 50%", data: flat(RULE.taker), color: t.muted, dashed: true },
   ], (v) => fmtPct(v, 1));
 
